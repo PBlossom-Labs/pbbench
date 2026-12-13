@@ -1,0 +1,6 @@
+runs/
+private/
+node_modules/
+*.key
+.env
+NOTES-for-coordinator.md

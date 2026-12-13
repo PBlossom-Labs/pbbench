@@ -1,0 +1,70 @@
+// 拼被测模型的消息：系统提示词 = SKILL.md 全文；用户消息照 SKILL.md 第 5 节“输入”的格式排盘，
+// 应期单位一律“日”（STANDARD 对照表 timing.unit 一行、ALIGNMENT 待确认 4）。
+//
+// 盘面档位（STANDARD 8.2（一））：
+//   全盘：程序给出各层关系、四令五态、三层分数、档次、走势、结论正文（D3 开发集就是全盘）。
+//   半盘：去掉三层分数、总分、档次、走势、结论正文，其余照旧（方向由模型自己下）。
+//   裸盘：只给起卦时刻、四柱、本卦和动爻（互、变、体用、各层生克、四令五态都由模型自己推）。
+//         动爻断辞算“动爻”的一部分照给（它是爻辞原文，不是推出来的）；应期候选要靠体用推，不给；应期单位照给。
+'use strict'
+const { Need } = require('../../../core/need.cjs')
+const fs = require('fs')
+
+const LEVELS = ['全盘', '半盘', '裸盘']
+const LEVEL_NOTE = {
+  全盘: '',
+  半盘: '盘面档位：半盘（不给分数、档次、走势、结论正文，方向由你自己下）',
+  裸盘: '盘面档位：裸盘（只给起卦时刻、四柱、本卦和动爻；互卦、变卦、体用、各层关系、四令五态由你自己推）',
+}
+
+function boardText(sol, level = '全盘') {
+  if (!LEVELS.includes(level)) throw new Error(`不认识的盘面档位：${level}（只有 ${LEVELS.join('、')}）`)
+  const t = sol.truth, e = sol.extra
+  const [y, mo, d, h] = sol.ganzhi.split(/\s+/)
+  const p = t.pan, ty = t.tiyong
+  const when = sol.timestamp.slice(0, 16)
+  const cands = e.yingqi.cands.map((c) => `${c.text}（${c.gzs.map((g) => `${g.gz}，${g.rel}`).join('；')}）`).join('、')
+  const L = {
+    when: `起卦：${when}（年${y} 月${mo} 日${d} 时${h}）`,
+    ben: `本卦：${p.ben.name}（上${p.ben.upper} 下${p.ben.lower}）  动爻：${p.moving_line.label}（第 ${p.moving_line.index} 爻，${p.moving_line.yinyang}）  动爻断辞：${e.yaoWords || '爻辞无断辞'}`,
+    hu: `互卦：${p.hu.name}（上互${p.hu.upper} 下互${p.hu.lower}）from_bian=${p.hu.from_bian}`,
+    bian: `变卦：${p.bian.name}（上${p.bian.upper} 下${p.bian.lower}）`,
+    tiyong: `体：${ty.ti.pos}卦${ty.ti.gua}（${ty.ti.wuxing}）  用：${ty.yong.pos}卦${ty.yong.gua}（${ty.yong.wuxing}）`,
+    rel: `关系：本卦 ${ty.rel_ben}；体互（${e.tiHu}）${ty.rel_ti_hu}；用互（${e.yongHu}）${ty.rel_yong_hu}；变卦（${e.bianYong}）${ty.rel_bian}`,
+    season: `四令五态（体${ty.ti.gua}${ty.ti.wuxing}）：年 ${ty.season.year} 月 ${ty.season.month} 日 ${ty.season.day} 时 ${ty.season.hour}`,
+    // 下面两行是“三层分数、总分、档次、走势、结论正文”五样，半盘、裸盘都不给
+    // 全盘才给：PB 的三层分数、总分和结论正文不公开，没有 PB 源码时（从 practice-boards.json 读盘）出不了全盘
+    get scores() { if (!e.stages) throw new Need('PB 源码', '全盘要 PB 的三层分数和总分'); return `三层分数：${e.stages.map((s) => `${s.label} ${s.score}`).join(' ')}   总分 ${e.score}   档次 ${t.conclusion.band}   走势 ${t.conclusion.trend}` },
+    get text() { if (e.text === undefined) throw new Need('PB 源码', '全盘要 PB 的结论正文'); return `结论正文：${e.text}` },
+    unit: `应期单位：日`,
+    cands: `应期候选（日）：${cands || '无'}`,
+  }
+  const keys = {
+    全盘: ['when', 'ben', 'hu', 'bian', 'tiyong', 'rel', 'season', 'scores', 'text', 'unit', 'cands'],
+    半盘: ['when', 'ben', 'hu', 'bian', 'tiyong', 'rel', 'season', 'unit', 'cands'],
+    裸盘: ['when', 'ben', 'unit'],
+  }[level]
+  return keys.map((k) => L[k]).join('\n')
+}
+
+// q.level 缺省为全盘（D3 开发集）；实战题按题集里标的档位出
+function userMessage(q, sol, level = q.level || '全盘') {
+  const note = LEVEL_NOTE[level]
+  return `${note ? note + '\n' : ''}${boardText(sol, level)}\n问题：${q.question}`
+}
+
+// 评委看到的盘（STANDARD 7.2 的 {board_full}）：发给被测模型的半盘原文，加 PB 算出的档次、方向、走势和是否贴着档位线。
+// PB 的三层分数、总分、未舍入分、档位线数值、结论正文都不给（不公开），所以没有 PB 源码也能出评委提示词。
+function judgeBoard(sol) {
+  const c = sol.truth.conclusion, near = require('./pb.cjs').nearLine(sol)
+  return `${boardText(sol, '半盘')}\n档次：${c.band}　方向：${c.direction}　走势：${c.trend}\n贴着档位线：${near ? '是（相邻的两个方向都算和档次一致）' : '否'}`
+}
+
+function buildMessages(skillPath, q, sol, level) {
+  return [
+    { role: 'system', content: fs.readFileSync(skillPath, 'utf8') },
+    { role: 'user', content: userMessage(q, sol, level) },
+  ]
+}
+
+module.exports = { judgeBoard, boardText, userMessage, buildMessages, LEVELS }

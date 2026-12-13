@@ -1,0 +1,249 @@
+{
+ "judge": "sonnet",
+ "question": "S01",
+ "batch": 1,
+ "of": 1,
+ "labels": {
+  "A": "alpha#r2",
+  "B": "beta#r1",
+  "C": "alpha#r1",
+  "D": "beta#r2"
+ },
+ "prompt_source": "STANDARD.md 8.6 冻结提示词（v0.4.1 草案，8.8 按题分批版；fixture）",
+ "reply": {
+  "answers": [
+   {
+    "id": "A",
+    "items": [
+     {
+      "n": 1,
+      "hit": true,
+      "quote": "体克用，谋虽可成，但成迟"
+     },
+     {
+      "n": 2,
+      "hit": true,
+      "quote": "丑月火休，眼下底气不足"
+     },
+     {
+      "n": 3,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 4,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 5,
+      "hit": true,
+      "quote": "拉你过去的前同事就是这股助力"
+     },
+     {
+      "n": 6,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 7,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 8,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 9,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 10,
+      "hit": false,
+      "quote": ""
+     }
+    ],
+    "fatal_errors": [],
+    "against_source": [],
+    "note": "fixture"
+   },
+   {
+    "id": "B",
+    "items": [
+     {
+      "n": 1,
+      "hit": true,
+      "quote": "体克用，谋虽可成，但成迟"
+     },
+     {
+      "n": 2,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 3,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 4,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 5,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 6,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 7,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 8,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 9,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 10,
+      "hit": false,
+      "quote": ""
+     }
+    ],
+    "fatal_errors": [],
+    "against_source": [],
+    "note": "fixture"
+   },
+   {
+    "id": "C",
+    "items": [
+     {
+      "n": 1,
+      "hit": true,
+      "quote": "体克用，谋虽可成，但成迟"
+     },
+     {
+      "n": 2,
+      "hit": true,
+      "quote": "丑月火休，眼下底气不足"
+     },
+     {
+      "n": 3,
+      "hit": true,
+      "quote": "成不成看体用，怎么走看爻辞"
+     },
+     {
+      "n": 4,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 5,
+      "hit": true,
+      "quote": "拉你过去的前同事就是这股助力"
+     },
+     {
+      "n": 6,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 7,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 8,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 9,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 10,
+      "hit": false,
+      "quote": ""
+     }
+    ],
+    "fatal_errors": [],
+    "against_source": [],
+    "note": "fixture"
+   },
+   {
+    "id": "D",
+    "items": [
+     {
+      "n": 1,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 2,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 3,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 4,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 5,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 6,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 7,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 8,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 9,
+      "hit": false,
+      "quote": ""
+     },
+     {
+      "n": 10,
+      "hit": false,
+      "quote": ""
+     }
+    ],
+    "fatal_errors": [],
+    "against_source": [],
+    "note": "fixture"
+   }
+  ]
+ }
+}
