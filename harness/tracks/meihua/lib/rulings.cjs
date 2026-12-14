@@ -4,7 +4,9 @@
 // 不含任何考试题内容：哪类评分点受影响、什么算“可疑判定”，都写在裁决表每条的“复核规则”json 里。
 //
 // 裁决表格式（每条一节）：
-//   版本：vN                     （表头；版本号＝条数，每加一条 +1）
+//   版本：vN                     （表头。每加一条裁决 +1；只改措辞、不算新裁决的“修订”也 +1）
+//   变更日志表：| vN | 日期 | 加 Rn …｜修订（不算新裁决）… |——每个版本一行，程序按它知道每条裁决从哪个版本起有效；
+//     没有变更日志时按“版本号＝条数”（Rn 从 vn 起）。修订版本不加裁决，所以按到上一版全部裁决评过的记录也算覆盖到修订版本
 //   ## R7 · 短名
 //   - 日期：2026-12-14
 //   - 原文：……（逐字）
@@ -12,6 +14,7 @@
 //   - 起因：……
 //   - 管：……
 //   - 状态：部分被 R11 取代……（可选）；- 现行原文：……（可选，被部分取代后仍有效的那部分，须逐字取自原文）
+//   - 现行原文（v12 修订）：……（措辞修订：可以不逐字取自原文，但变更日志里 v12 必须是“修订”行）
 //   复核规则：```json {mode, item, suspect, fatal, hint} ```（可选）
 //
 // 复核规则（mode）：
@@ -52,13 +55,15 @@ function parseRulings(text) {
     const h = /^(R(\d+)) · ([^\n]+)/.exec(sec)
     const field = (k) => { const m = new RegExp(`^- ${k}：(.*)$`, 'm').exec(sec); return m ? m[1] : '' }
     const r = { id: h[1], no: +h[2], title: h[3].trim(), date: field('日期'), by: field('定者'), text: field('原文'), prompt: field('提示词'), cause: field('起因'), scope: field('管'), status: field('状态'), currentText: field('现行原文'), config: null }
+    const rv = /^- 现行原文（v(\d+) 修订）：(.*)$/m.exec(sec)
+    if (rv) { r.currentText = rv[2]; r.currentRevised = +rv[1]; r.previousText = field('修订前现行原文') || null }
     if (!r.text) throw new Error(`${r.id} 没有原文`)
     const sb = /被 (R\d+) 取代/.exec(r.status)
     if (sb) r.supersededBy = sb[1]
     // 现行原文必须逐字取自原文（去掉句末标点后是原文的一段），免得改写走样
-    if (r.currentText && !r.text.includes(r.currentText.replace(/[。；，]$/, ''))) throw new Error(`${r.id} 的现行原文不是原文里的一段`)
+    if (r.currentText && !r.currentRevised && !r.text.includes(r.currentText.replace(/[。；，]$/, ''))) throw new Error(`${r.id} 的现行原文不是原文里的一段`)
     if (r.supersededBy && !r.currentText) throw new Error(`${r.id} 部分被取代，要写“现行原文”`)
-    const cm = /复核规则：\s*```json\n([\s\S]*?)```/.exec(sec)
+    const cm = /复核规则(?:（[^）\n]*）)?：\s*```json\n([\s\S]*?)```/.exec(sec)
     if (cm) r.config = JSON.parse(cm[1])
     const lab = /^([A-Z])$/.exec(r.prompt.trim())
     if (lab) r.label = lab[1]
@@ -68,8 +73,28 @@ function parseRulings(text) {
   }
   rulings.forEach((r, i) => { if (r.no !== i + 1) throw new Error(`裁决编号要从 R1 连续往下排，第 ${i + 1} 条是 ${r.id}`) })
   for (const r of rulings) if (r.supersededBy && !rulings.some((x) => x.id === r.supersededBy)) throw new Error(`${r.id} 说被 ${r.supersededBy} 取代，表里没有 ${r.supersededBy}`)
-  if (rulings.length !== version) throw new Error(`裁决表版本 v${version} 和条数 ${rulings.length} 不符（版本号＝条数）`)
-  return { version, rulings, byId: new Map(rulings.map((r) => [r.id, r])) }
+  // 变更日志：每个版本一行；“加 Rn”定 Rn 从哪个版本起有效，“修订”行不加裁决
+  const log = Array.from(text.matchAll(/^\| v(\d+) \| ([^|]*) \| (.*) \|\s*$/gm), (m) => ({ v: +m[1], date: m[2].trim(), text: m[3].trim() }))
+  const introOf = new Map(), revisions = []
+  if (log.length) {
+    log.forEach((x, i) => { if (x.v !== i + 1) throw new Error(`变更日志要从 v1 连续往下排，第 ${i + 1} 行是 v${x.v}`) })
+    if (log[log.length - 1].v !== version) throw new Error(`表头版本 v${version} 和变更日志最后一行 v${log[log.length - 1].v} 不符`)
+    for (const x of log) {
+      const add = Array.from(x.text.matchAll(/加 (R\d+)/g), (m) => m[1])
+      if (!add.length && !/^修订/.test(x.text)) throw new Error(`变更日志 v${x.v} 既没有“加 Rn”也不是“修订”行`)
+      if (add.length && /^修订/.test(x.text)) throw new Error(`变更日志 v${x.v}：修订行不能加裁决`)
+      add.forEach((id) => introOf.set(id, x.v))
+      if (!add.length) revisions.push(x.v)
+    }
+    for (const r of rulings) if (!introOf.has(r.id)) throw new Error(`${r.id} 在变更日志里没有“加 ${r.id}”那一行`)
+    for (const r of rulings) if (r.currentRevised && !revisions.includes(r.currentRevised)) throw new Error(`${r.id} 的现行原文写的是 v${r.currentRevised} 修订，变更日志里 v${r.currentRevised} 不是修订行`)
+  } else {
+    if (rulings.length !== version) throw new Error(`裁决表版本 v${version} 和条数 ${rulings.length} 不符（没有变更日志时版本号＝条数）`)
+    rulings.forEach((r) => introOf.set(r.id, r.no))
+    if (rulings.some((r) => r.currentRevised)) throw new Error('现行原文写了修订版本，表里却没有变更日志')
+  }
+  rulings.forEach((r) => { r.since = introOf.get(r.id) })
+  return { version, rulings, revisions, byId: new Map(rulings.map((r) => [r.id, r])) }
 }
 function loadRulings(file = rulingsPath()) {
   if (!file || !fs.existsSync(file)) return null
@@ -77,42 +102,50 @@ function loadRulings(file = rulingsPath()) {
 }
 
 // 某条裁决在版本 upTo 下生效的文字：取代它的裁决已在版本内，就用“现行原文”
-const noOf = (id) => +String(id).replace(/^R/, '')
-function textAt(r, upTo) { return r.supersededBy && noOf(r.supersededBy) <= upTo ? r.currentText : r.text }
+// 修订过的现行原文（currentRevised）只在修订版本起用；之前的版本用修订前的写法（previousText，没有就用原文）
+function textAt(r, upTo, T) {
+  const sup = r.supersededBy && T ? T.byId.get(r.supersededBy).since : r.supersededBy ? +String(r.supersededBy).replace(/^R/, '') : Infinity
+  if (sup > upTo) return r.text
+  if (r.currentRevised && r.currentRevised > upTo) return r.previousText || r.text
+  return r.currentText
+}
 // 评委提示词里的口径行（“F. ……”这类），只取版本 upTo 以内的条目；“附在 Rx 后”的接在那一行末尾
 function promptLines(T, { upTo = T.version } = {}) {
-  const inV = T.rulings.filter((r) => r.no <= upTo)
-  return inV.filter((r) => r.label).map((r) => `${r.label}. ${textAt(r, upTo)}${inV.filter((x) => x.appendTo === r.id).map((x) => textAt(x, upTo)).join('')}`)
+  const inV = T.rulings.filter((r) => r.since <= upTo)
+  return inV.filter((r) => r.label).map((r) => `${r.label}. ${textAt(r, upTo, T)}${inV.filter((x) => x.appendTo === r.id).map((x) => textAt(x, upTo, T)).join('')}`)
 }
 // 版本 upTo 以内、提示词写“已定裁决”的条目原文（顺序照表）
 function settledTexts(T, { upTo = T.version } = {}) {
-  return T.rulings.filter((r) => r.no <= upTo && /^已定裁决/.test(r.prompt.trim())).map((r) => textAt(r, upTo))
+  return T.rulings.filter((r) => r.since <= upTo && /^已定裁决/.test(r.prompt.trim())).map((r) => textAt(r, upTo, T))
 }
 // 新评委提示词末尾的口径段（eval.cjs batchPrompt 给考试题自动加；带版本号）
 function rulingsBlock(T, { upTo = T.version } = {}) {
-  const st = T.rulings.filter((r) => r.no <= upTo && /^已定裁决/.test(r.prompt.trim()))
+  const st = T.rulings.filter((r) => r.since <= upTo && /^已定裁决/.test(r.prompt.trim()))
   return [``, ``, `【评分口径补充（裁决表 v${upTo}，逐字为准；和上面的规则一起用，输出格式不变）】`, ...promptLines(T, { upTo }), '评分点按字面要求，缺关键字样不算做到。',
-    ...(st.length ? ['已定裁决：', ...st.map((r) => `- ${r.id}：${textAt(r, upTo)}`)] : []), ''].join('\n')
+    ...(st.length ? ['已定裁决：', ...st.map((r) => `- ${r.id}：${textAt(r, upTo, T)}`)] : []), ''].join('\n')
 }
 
 // ---------- 记录上的裁决版本 ----------
 const FULL_HOW = new Set(['初评', '重判', '单条复核', '程序直改'])
 // 这份记录实际按哪些裁决评过：初评版本以内的全部 ＋ 系统地补过的（重判、单条复核、程序直改）；“起因改判”只改了引出裁决的那一条，不算
-function coveredSet(rec) {
+// T（裁决表）给了就按变更日志算“初评版本以内”有哪些裁决；不给就按 Rn 从 vn 起
+function coveredSet(rec, T) {
   const ru = rec && rec.rulings
   if (!ru) return null
   const s = new Set()
   const base = +String(ru.base || 'v0').replace(/^v/, '')
-  for (let i = 1; i <= base; i++) s.add(`R${i}`)
+  if (T) { for (const r of T.rulings) if (r.since <= base) s.add(r.id) } else for (let i = 1; i <= base; i++) s.add(`R${i}`)
   for (const a of ru.applied || []) if (FULL_HOW.has(a.how)) s.add(a.id)
   return s
 }
-// 连续覆盖到的版本号：R1…Rk 都在 coveredSet 里的最大 k
-function coveredUpTo(rec) {
-  const s = coveredSet(rec)
+// 覆盖到的版本号：从 v1 起往上数，某个版本新加的裁决都在 coveredSet 里就算覆盖到它；修订版本不加裁决，前一版覆盖到了它也就覆盖到了
+// 不给 T 时按 Rn 从 vn 起：R1…Rk 都在的最大 k
+function coveredUpTo(rec, T) {
+  const s = coveredSet(rec, T)
   if (!s) return null
+  if (!T) { let k = 0; while (s.has(`R${k + 1}`)) k++; return k }
   let k = 0
-  while (s.has(`R${k + 1}`)) k++
+  while (k < T.version && T.rulings.filter((r) => r.since === k + 1).every((r) => s.has(r.id))) k++
   return k
 }
 const rangeText = (ids) => {
@@ -150,6 +183,7 @@ function itemMatches(cfg, it) {
   if (c.positive && !(it.points > 0)) return false
   if (c.negative && !(it.points < 0)) return false
   if (c.textRe && !re(c.textRe).test(it.text)) return false
+  if (c.type && it.type !== c.type) return false
   if (c.allRe && !c.allRe.every((x) => re(x).test(it.text))) return false
   return true
 }
@@ -168,7 +202,9 @@ function findAffected(ruling, groups, questions) {
     const q = questions.get(g.id)
     if (!q || !q.items) continue
     for (const it of q.items) {
-      if (!itemMatches(cfg, it)) continue
+      // items：逐条点名的评分点（[{ id, n, 变量… }]），rules 里的 {变量} 换成这一条的值；不给 items 就按 item 正则选
+      const pick = cfg.items ? cfg.items.find((x) => x.id === g.id && +x.n === +it.n) : null
+      if (cfg.items ? !pick : !itemMatches(cfg, it)) continue
       const judges = Object.fromEntries(Object.entries(g.recs).map(([j, r]) => [j, hitOf(r.replyJson, it.n)]))
       const susJ = Object.entries(judges).filter(([, v]) => {
         if (!v) return false
@@ -179,7 +215,8 @@ function findAffected(ruling, groups, questions) {
       }).map(([j]) => j)
       const vals = Object.values(judges).filter(Boolean)
       const split = vals.length > 1 && new Set(vals.map((v) => v.hit)).size > 1
-      if (cfg.rules) { units.push(Object.assign({ key: g.key, system: g.system, id: g.id, repeat: g.repeat, n: it.n, itemText: it.text, judges }, ruleDecide(cfg.rules, vals, split, g.answerText))); continue }
+      const notes = Object.values(g.recs).map((r) => String((r.replyJson && r.replyJson.note) || '')).join('\n')
+      if (cfg.rules) { units.push(Object.assign({ key: g.key, system: g.system, id: g.id, repeat: g.repeat, n: it.n, itemText: it.text, judges }, ruleDecide(pick ? fillRules(cfg.rules, pick) : cfg.rules, vals, split, g.answerText, notes))); continue }
       let status = 'consistent', reason = ''
       if (!susJ.length) reason = vals.length ? '评委判法与新句一致' : '评委没判这一条'
       else if (split) { status = 'recheck'; reason = `两位评委判法不同（${Object.entries(judges).map(([j, v]) => `${j} ${v ? (v.hit ? '做到' : '没做到') : '未判'}`).join('，')}）` }
@@ -192,12 +229,15 @@ function findAffected(ruling, groups, questions) {
 }
 
 // 按 rules 定一个判定：返回 { status: 'consistent'|'recheck'|'program', decision?: {hit}, reason }
-function ruleDecide(rules, vals, split, answerText) {
+const fillRules = (rules, vars) => JSON.parse(JSON.stringify(rules).replace(/\{([A-Za-z]\w*)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? JSON.stringify(String(vars[k])).slice(1, -1) : m)))
+// notes：评委对这份答卷的总评（replyJson.note），规则里 noteRe 看它
+function ruleDecide(rules, vals, split, answerText, notes = '') {
   const agg = !vals.length ? 'none' : split ? 'split' : vals[0].hit ? 'hit' : 'miss'
   for (const ru of rules) {
     if (ru.judged && ru.judged !== 'any' && ru.judged !== agg) continue
     if (ru.answerRe && !re(ru.answerRe).test(answerText)) continue
     if (ru.answerNotRe && re(ru.answerNotRe).test(answerText)) continue
+    if (ru.noteRe && !re(ru.noteRe).test(notes)) continue
     if (ru.then === 'recheck') return { status: 'recheck', reason: ru.reason || '按规则复核' }
     if (ru.then === 'keep') return { status: 'consistent', reason: ru.reason || '按规则不动' }
     if (ru.then === 'hit' || ru.then === 'miss') {
@@ -214,7 +254,8 @@ function ruleDecide(rules, vals, split, answerText) {
 // 单条复核提示词：只放这一条评分点原文、答卷交给评委的那段原文、新裁决原文（补句另附它所补的原条）
 // texts：[{ id, text }]，合并几条裁决一起复核时用（不给就是 ruling 一条，补句附 base 原条）
 // note：复核说明（复核规则里的 promptNote），放在裁决原文后面，标明不是裁决原文
-function recheckPrompt({ itemText, answerText, ruling, base, texts, note }) {
+// block：整段现行口径（rulingsBlock），复核规则写 promptBlock: true 时放在裁决原文后面
+function recheckPrompt({ itemText, answerText, ruling, base, texts, note, block }) {
   const rul = texts && texts.length ? [`【裁决（${texts.map((x) => x.id).join('、')} 合起来用，逐字为准）】`, ...texts.map((x) => `${x.id}：${x.text}`)]
     : [`【新裁决 ${ruling.id}（逐字为准）】`, ruling.text, ...(base ? ['', `（这条补在 ${base.id} 后面，${base.id} 原文：${base.text}）`] : [])]
   return [
@@ -225,6 +266,7 @@ function recheckPrompt({ itemText, answerText, ruling, base, texts, note }) {
     '',
     ...rul,
     ...(note ? ['', `【复核说明（不是裁决原文）】${note}`] : []),
+    ...(block ? ['', block] : []),
     '',
     '【回答】（交给评委的那段原文：每轮断语截到规定字数，模型名已隐去）',
     answerText,
@@ -240,7 +282,10 @@ function parseRecheckReply(t) {
   if (m) s = m[0]
   const j = JSON.parse(s)
   if (typeof j.hit !== 'boolean') throw new Error('复核回复缺 hit（true/false）')
-  return { hit: j.hit, quote: j.hit ? String(j.quote || '') : '' }
+  const out = { hit: j.hit, quote: j.hit ? String(j.quote || '') : '' }
+  const why = j.reason || j.note || j['理由']
+  if (why) out.reason = String(why)
+  return out
 }
 
 // ---------- 导回 ----------
@@ -250,7 +295,9 @@ function reapply(rec) {
   if (!rec.replyJsonBeforeRecheck) rec.replyJsonBeforeRecheck = clone(rec.replyJson)
   const base = clone(rec.replyJsonBeforeRecheck)
   base.items = Array.isArray(base.items) ? base.items : []
-  for (const x of rec.rechecks || []) {
+  // 按裁决编号从小到大套：后定的裁决（如 R13）压过先定的（如 R11），不管导回先后
+  const order = (rec.rechecks || []).map((x, i) => [x, i]).sort((a, b) => (+String(a[0].ruling).replace(/^R/, '') - +String(b[0].ruling).replace(/^R/, '')) || a[1] - b[1]).map((x) => x[0])
+  for (const x of order) {
     const it = base.items.find((i) => +i.n === +x.n)
     const nv = { n: +x.n, hit: x.after.hit, quote: x.after.hit ? x.after.quote : '', recheck: x.ruling }
     if (it) Object.assign(it, nv); else base.items.push(nv)
@@ -264,7 +311,7 @@ function reapply(rec) {
 function promptTexts(T, ruling) {
   const pr = ruling.config && ruling.config.promptRulings
   if (!pr) return null
-  return pr.map((x) => { const r = T.byId.get(x.id); if (!r) throw new Error(`${ruling.id} 的 promptRulings 里有表里没有的 ${x.id}`); return { id: x.current && r.supersededBy ? `${r.id}（现行部分）` : r.id, text: x.current ? textAt(r, T.version) : r.text } })
+  return pr.map((x) => { const r = T.byId.get(x.id); if (!r) throw new Error(`${ruling.id} 的 promptRulings 里有表里没有的 ${x.id}`); return { id: x.current && r.supersededBy ? `${r.id}（现行部分）` : r.id, text: x.current ? textAt(r, T.version, T) : r.text } })
 }
 // results：[{ n, hit, quote }]（这份记录在这条裁决下的复核结果）；先去掉同一裁决的旧结果再加
 function applyRechecks(rec, ruling, results, { by, date, file } = {}) {
@@ -272,7 +319,7 @@ function applyRechecks(rec, ruling, results, { by, date, file } = {}) {
   rec.rechecks = (rec.rechecks || []).filter((x) => x.ruling !== ruling.id)
   for (const x of results) {
     const before = hitOf(rec.replyJsonBeforeRecheck, x.n) || { hit: false, quote: '', missing: true }
-    rec.rechecks.push({ ruling: ruling.id, n: +x.n, before, after: { hit: !!x.hit, quote: x.hit ? String(x.quote || '') : '' }, by: x.by || by || '', date: date || '', file: x.file || file || '', ...(x.how ? { how: x.how } : {}) })
+    rec.rechecks.push({ ruling: ruling.id, n: +x.n, before, after: { hit: !!x.hit, quote: x.hit ? String(x.quote || '') : '' }, by: x.by || by || '', date: date || '', file: x.file || file || '', ...(x.how ? { how: x.how } : {}), ...(x.firstPass ? { firstPass: x.firstPass } : {}), ...(x.resolvePass ? { resolvePass: x.resolvePass } : {}), ...(x.reason ? { reason: x.reason } : {}) })
   }
   return reapply(rec)
 }

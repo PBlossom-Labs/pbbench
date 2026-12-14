@@ -196,6 +196,37 @@ check('复核规则 rules：两边不同→复核；答卷没写取法→程序�
   assert.ok(pn.indexOf('【复核说明（不是裁决原文）】甲按乙理解。') > pn.indexOf('R3：说一半也算。') && pn.indexOf('甲按乙理解') < pn.indexOf('【回答】'))
 })
 
+check('变更日志与修订版本：修订不加裁决，覆盖到前一版就覆盖到修订版；修订过的现行原文只从修订版本起用', () => {
+  const log = ['## 变更日志', '', '| 版本 | 日期 | 变更 |', '|---|---|---|', '| v1 | 2000-01-01 | 加 R1（甲） |', '| v2 | 2000-01-02 | 加 R2（乙补句） |', '| v3 | 2000-01-03 | 加 R3（丙） |', '| v4 | 2000-01-04 | 加 R4（丁） |', '| v5 | 2000-01-05 | 修订（不算新裁决）：R2 现行原文改措辞 |', ''].join('\n')
+  const t = FAKE_RULINGS.replace('版本：v4', `版本：v5\n\n${log}`).replace('- 管：假类正分\n\n复核规则：\n\n```json\n{"mode":"recheck","item":{"textRe":"^取日","positive":true},"suspect":{"judged":"hit"}}', '- 管：假类正分\n- 状态：部分被 R3 取代\n- 现行原文（v5 修订）：理由按丙理解。\n- 修订前现行原文：且理由要对上盘。\n\n复核规则：\n\n```json\n{"mode":"recheck","item":{"textRe":"^取日","positive":true},"suspect":{"judged":"hit"}}')
+  const T = RU.parseRulings(t)
+  assert.strictEqual(T.version, 5); assert.deepStrictEqual(T.revisions, [5]); assert.strictEqual(T.byId.get('R4').since, 4)
+  assert.deepStrictEqual(RU.promptLines(T, { upTo: 2 }), ['F. **甲口径**：说出理由才算。且理由要对上盘。'])
+  assert.deepStrictEqual(RU.promptLines(T, { upTo: 4 }), ['F. **甲口径**：说出理由才算。且理由要对上盘。'])
+  assert.deepStrictEqual(RU.promptLines(T), ['F. **甲口径**：说出理由才算。理由按丙理解。'])
+  const a = {}; RU.setBase(a, 'v4'); assert.strictEqual(RU.coveredUpTo(a, T), 5)
+  const b = {}; RU.setBase(b, 'v1', [{ id: 'R2', how: '单条复核' }, { id: 'R3', how: '单条复核' }, { id: 'R4', how: '程序直改' }]); assert.strictEqual(RU.coveredUpTo(b, T), 5)
+  const c = {}; RU.setBase(c, 'v2'); assert.strictEqual(RU.coveredUpTo(c, T), 2)
+  assert.throws(() => RU.parseRulings(t.replace('| v5 | 2000-01-05 | 修订（不算新裁决）', '| v5 | 2000-01-05 | 改了')), /修订/)
+  assert.throws(() => RU.parseRulings(t.replace('版本：v5', '版本：v6')), /变更日志/)
+})
+
+check('点名评分点（items）＋规则变量；评委总评 noteRe；后定的裁决压过先定的、不管导回先后', () => {
+  const cfg = { mode: 'recheck', items: [{ id: 'X1', n: 1, anchorRe: '节日', doubtRe: '之后' }], rules: [{ judged: 'miss', then: 'keep' }, { answerRe: '{anchorRe}', then: 'keep' }, { answerRe: '{doubtRe}', then: 'recheck' }, { then: 'miss' }] }
+  const R = { id: 'R9', config: cfg }
+  const g = (ans) => [{ key: 'Q/X1#1', system: 'Q', id: 'X1', repeat: 1, answerText: ans, recs: { a: fakeRec('a', true), b: fakeRec('b', true) } }]
+  assert.strictEqual(RU.findAffected(R, g('节日里取甲日'), fakeQs).units[0].status, 'consistent')
+  assert.strictEqual(RU.findAffected(R, g('十天之后取甲日'), fakeQs).units[0].status, 'recheck')
+  const u = RU.findAffected(R, g('取甲日'), fakeQs).units
+  assert.strictEqual(u.length, 1); assert.strictEqual(u[0].status, 'program'); assert.strictEqual(u[0].decision.hit, false)
+  assert.strictEqual(RU.ruleDecide([{ noteRe: '没凑齐', then: 'recheck' }, { then: 'keep' }], [{ hit: false }], false, '', '关键词没凑齐').status, 'recheck')
+  assert.strictEqual(RU.ruleDecide([{ noteRe: '没凑齐', then: 'recheck' }, { then: 'keep' }], [{ hit: false }], false, '', '').status, 'consistent')
+  const r = fakeRec('a', true)
+  RU.applyRechecks(r, { id: 'R13' }, [{ n: 1, hit: false }])
+  RU.applyRechecks(r, { id: 'R11' }, [{ n: 1, hit: true, quote: '按取法取甲日' }])
+  assert.strictEqual(r.replyJson.items[0].hit, false)
+})
+
 check('现行裁决表（私有，有才查）：能解析，带复核规则的条目规则合法', () => {
   const f = RU.rulingsPath()
   if (!f || !fs.existsSync(f)) throw new Need('裁决表 RULINGS.md', '私有文件，设 PBB_RULINGS 或 PBB_DEVSET')
