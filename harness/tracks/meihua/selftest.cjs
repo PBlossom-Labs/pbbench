@@ -188,6 +188,11 @@ check('复核规则 rules：两边不同→复核；答卷没写取法→程序�
   assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '只报日期').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取甲日').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取最早').status, 'recheck')
+  // then:'flag' 只列不改；程序判做到时引答卷原句（quoteRe），找不到原句就改列为拿不准
+  const r2 = [{ answerRe: '据爻辞', then: 'flag', reason: '可能拿爻辞定' }, { then: 'hit', quoteRe: '没有断辞', reason: '写了没有断辞' }]
+  assert.strictEqual(RU.ruleDecide(r2, v(false, false), false, '据爻辞断，没有断辞').status, 'flagged')
+  assert.deepStrictEqual(RU.ruleDecide(r2, v(false, false), false, '体用比和。动爻没有断辞，以体用为主。').decision, { hit: true, quote: '动爻没有断辞' })
+  assert.strictEqual(RU.ruleDecide([{ then: 'hit', quoteRe: '没有断辞' }], v(false, false), false, '体用比和').status, 'flagged')
   assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '按取法取最早').status, 'recheck')
   const T = RU.parseRulings(FAKE_RULINGS.replace('"suspect":{"judged":"miss","answerRe":"取法"}', `"rules":${JSON.stringify(rules)},"promptRulings":[{"id":"R1"},{"id":"R3"}]`))
   const p = RU.recheckPrompt({ itemText: '取日条', answerText: '答', texts: RU.promptTexts(T, T.byId.get('R3')) })

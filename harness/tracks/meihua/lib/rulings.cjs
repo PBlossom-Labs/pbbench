@@ -54,7 +54,10 @@ function parseRulings(text) {
   for (const sec of parts) {
     const h = /^(R(\d+)) · ([^\n]+)/.exec(sec)
     const field = (k) => { const m = new RegExp(`^- ${k}：(.*)$`, 'm').exec(sec); return m ? m[1] : '' }
-    const r = { id: h[1], no: +h[2], title: h[3].trim(), date: field('日期'), by: field('定者'), text: field('原文'), prompt: field('提示词'), cause: field('起因'), scope: field('管'), status: field('状态'), currentText: field('现行原文'), config: null }
+    const r = { id: h[1], no: +h[2], title: h[3].trim(), date: field('日期'), by: field('定者'), text: field('原文'), prompt: field('提示词'), cause: field('起因'), scope: field('管'), status: field('状态'), currentText: field('现行原文'), gapNote: field('缺口说明') || null, config: null }
+    // 缺口说明（D、K、Z）：只对这几家的缺口加注；不带括号的对所有家
+    r.gapNotesBy = {}
+    for (const m of sec.matchAll(/^- 缺口说明（([^）]+)）：(.*)$/gm)) for (const sy of m[1].split(/[、,，\s]+/).filter(Boolean)) r.gapNotesBy[sy] = m[2]
     const rv = /^- 现行原文（v(\d+) 修订）：(.*)$/m.exec(sec)
     if (rv) { r.currentText = rv[2]; r.currentRevised = +rv[1]; r.previousText = field('修订前现行原文') || null }
     if (!r.text) throw new Error(`${r.id} 没有原文`)
@@ -229,6 +232,20 @@ function findAffected(ruling, groups, questions) {
 }
 
 // 按 rules 定一个判定：返回 { status: 'consistent'|'recheck'|'program', decision?: {hit}, reason }
+// 答卷里含 re 的那一小句（按句读切），超过 30 字就从命中处往前后截一段，保证是答卷原文的一段
+function quoteFrom(text, reSrc) {
+  if (!reSrc) return ''
+  const t = String(text || ''), m = re(reSrc).exec(t)
+  if (!m) return ''
+  let a = m.index, b = m.index + m[0].length
+  while (a > 0 && !/[。；！？!?\n，,：:]/.test(t[a - 1])) a--
+  while (b < t.length && !/[。；！？!?\n，,]/.test(t[b])) b++
+  const cs = Array.from(t.slice(a, b).trim())
+  if (cs.length <= 30) return cs.join('')
+  const off = Array.from(t.slice(a, m.index)).length
+  const st = Math.max(0, Math.min(off - 5, cs.length - 30))
+  return cs.slice(st, st + 30).join('')
+}
 const fillRules = (rules, vars) => JSON.parse(JSON.stringify(rules).replace(/\{([A-Za-z]\w*)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? JSON.stringify(String(vars[k])).slice(1, -1) : m)))
 // notes：评委对这份答卷的总评（replyJson.note），规则里 noteRe 看它
 function ruleDecide(rules, vals, split, answerText, notes = '') {
@@ -240,13 +257,18 @@ function ruleDecide(rules, vals, split, answerText, notes = '') {
     if (ru.noteRe && !re(ru.noteRe).test(notes)) continue
     if (ru.then === 'recheck') return { status: 'recheck', reason: ru.reason || '按规则复核' }
     if (ru.then === 'keep') return { status: 'consistent', reason: ru.reason || '按规则不动' }
+    // flag：拿不准，列出来，不改也不复核（等人看）
+    if (ru.then === 'flag') return { status: 'flagged', reason: ru.reason || '拿不准，列出' }
     if (ru.then === 'hit' || ru.then === 'miss') {
       const hit = ru.then === 'hit'
       // 程序定的结果和两位评委原判都一样，就算“已一致”
       if (vals.length && vals.every((v) => v.hit === hit)) return { status: 'consistent', reason: `${ru.reason || '程序定'}（原判已是${hit ? '做到' : '没做到'}）` }
-      return { status: 'program', decision: { hit, quote: '' }, reason: ru.reason || '程序定' }
+      // 程序判做到要有逐字引文（不然报告核引文时会作废）：quoteRe 在答卷里找到的那一句，截到 30 字以内
+      let quote = ''
+      if (hit) { quote = quoteFrom(answerText, ru.quoteRe); if (!quote) return { status: 'flagged', reason: `${ru.reason || '程序定'}，但答卷里找不到可引的原句` } }
+      return { status: 'program', decision: { hit, quote }, reason: ru.reason || '程序定' }
     }
-    throw new Error(`复核规则的 then 只能是 recheck、keep、hit、miss，收到 ${ru.then}`)
+    throw new Error(`复核规则的 then 只能是 recheck、keep、flag、hit、miss，收到 ${ru.then}`)
   }
   return { status: 'recheck', reason: '没有规则对上，复核' }
 }
@@ -348,4 +370,4 @@ function applyFatalExclude(rec, ruling) {
   return { excluded: rec.fatalMarks.filter((m) => m.ruling === ruling.id).length, unsure }
 }
 
-module.exports = { rulingsPath, parseRulings, loadRulings, textAt, promptLines, settledTexts, rulingsBlock, ruleDecide, promptTexts, coveredSet, coveredUpTo, formatVersion, setApplied, setBase, rangeText, itemMatches, findAffected, recheckPrompt, parseRecheckReply, reapply, applyRechecks, fatalVerdict, applyFatalExclude }
+module.exports = { quoteFrom, rulingsPath, parseRulings, loadRulings, textAt, promptLines, settledTexts, rulingsBlock, ruleDecide, promptTexts, coveredSet, coveredUpTo, formatVersion, setApplied, setBase, rangeText, itemMatches, findAffected, recheckPrompt, parseRecheckReply, reapply, applyRechecks, fatalVerdict, applyFatalExclude }
