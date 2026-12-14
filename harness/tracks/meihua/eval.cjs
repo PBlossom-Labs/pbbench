@@ -14,6 +14,7 @@
 //   reveal       --map A=模型甲,B=模型乙：评完再填代号对应的模型（写 reveal.json），之前报告只显示代号
 //   render       不调接口，把评委提示词写成文件（读 --from 目录的 ans/，写 prompts/），交给别处的评委
 //   recheck-plan 裁决表新加一条后（STANDARD 7.1）：--ruling R7 [--systems C,D]，找受影响的评分点判定，写单条复核提示词到 runs/<run>/recheck/<裁决>/
+//   direction-apply 方向偏离两步判（R16）：deviates 改用程序读读盘声明的结果，评委只判理由；--recheck R16 套方向复核回复
 //   recheck-apply 读 recheck/<裁决>/replies/ 的复核结果，覆盖两位评委记录里那一条（留 rechecks 历史，可重复跑）；程序直改的裁决直接标记
 //   维护用：items（内部试点批次的条目分析）、make-q、make-template、import-fake（导入旧格式批次）；输出带内部稿名，不对外
 //
@@ -48,7 +49,7 @@ const { buildMessages, boardText } = require('./lib/prompt.cjs')
 const RB = require('./lib/rubric.cjs')
 const { makeProvider, callWithBudget, Budget, pool } = require('../../core/provider.cjs')
 const { splitAnswer, parseDecl, parseDeclLine } = require('./lib/parse.cjs')
-const { gradeAll, NEED_JUDGE } = require('./lib/grade.cjs')
+const { gradeAll, gradeB, NEED_JUDGE } = require('./lib/grade.cjs')
 const S100 = require('./lib/score100.cjs')
 const J = require('./lib/judge.cjs')
 const RU = require('./lib/rulings.cjs')
@@ -292,6 +293,29 @@ function planBatches(answers, { seed = 1, batchMax } = {}) {
 }
 // 一批的完整评委提示词：答卷标 A、B、C…，每轮断语截到 600 字、去模型名
 // 考试题且有裁决表时，末尾自动加裁决表现行版本的口径段（STANDARD 7.1）；opts.rulings=false 不加（重现旧批次的提示词用）
+// 方向偏离的程序判定（裁决表“两步判”起用，R16）：读读盘声明的方向，和程序方向比，贴线取相邻方向算一致（grade.cjs gradeB）
+// 返回 { counted:false }（天时占不判方向）或 { counted:true, declared, program, nearLine, deviates }；两轮题看第一轮
+function programDeviation(ans, q, sol) {
+  const parsed = splitAnswer(ans.text)
+  const decl = answerFormat(ans) === 'web-short' ? parseDeclLine(parsed.declRaw) : parseDecl(parsed.declRaw)
+  const B = gradeB(decl, sol, flagsOf(q))
+  if (B.score === '不计') return { counted: false }
+  return { counted: true, declared: B.modelDir || '（读盘声明读不出方向）', program: B.pbDir, nearLine: !!B.nearLine, deviates: B.score !== 2 }
+}
+// 两步判时评委提示词规则 8 换成的那一行（冻结模板不动，只替换这一行）
+function twoStepRule8(dv) {
+  if (!dv.counted) return '8. 方向：天时占不分体用，这份答卷不判方向，输出里不写 direction_deviation。'
+  return `8. 方向：这份答卷声明的方向是“${dv.declared}”，程序判定是“${dv.program}”（贴线规则已计入）；程序判为${dv.deviates ? '偏离' : '不偏离'}。` +
+    (dv.deviates ? '偏离时，你只判理由合不合格（按 R16），输出 direction_deviation 里只写 listed_reason_ok 和 quote（quote 逐字照抄回答里给理由的那句，没有理由写空串）。' : '这份答卷不判方向，输出里不写 direction_deviation。')
+}
+// 两步判导入：deviates 用程序的值，listed_reason_ok、quote 用评委的值（程序判不偏离的，理由不判，记 false）
+function mergeDirection(dd, dv) {
+  if (!dv || !dv.counted) return { deviates: false, listed_reason_ok: false, quote: '', by: '程序（天时占不判方向）' }
+  const j = dd && typeof dd === 'object' ? dd : {}
+  return dv.deviates
+    ? { deviates: true, listed_reason_ok: j.listed_reason_ok === true, quote: typeof j.quote === 'string' ? j.quote : '', by: '程序判偏离，评委判理由', declared: dv.declared, program: dv.program, nearLine: dv.nearLine }
+    : { deviates: false, listed_reason_ok: false, quote: '', by: '程序判不偏离', declared: dv.declared, program: dv.program, nearLine: dv.nearLine }
+}
 function batchPrompt(bt, rctx, opts = {}) {
   const q = allQuestions().get(bt.id), sol = pb.solve(q)
   const labeled = bt.answers.map((ans, i) => {
@@ -304,10 +328,28 @@ function batchPrompt(bt, rctx, opts = {}) {
   if (bt.answers.length && bt.answers.every((a) => answerFormat(a) === 'web-short')) prompt = prompt.replace('每轮断语超过 600 字', `每轮断语超过 ${WEB_SHORT_BODY_MAX} 字`)
   // 匿名复查：整份评委提示词（含盘、题面、评分点）里还有模型名或厂商名就停下，不发给评委
   let rulingsVersion = null
-  if (opts.rulings !== false && q.set === 'exam') { const T = RU.loadRulings(); if (T) { prompt += RU.rulingsBlock(T); rulingsVersion = T.version } }
+  let directionProgram = null
+  if (opts.rulings !== false && q.set === 'exam') {
+    const T = RU.loadRulings()
+    if (T) {
+      // 两步判（裁决表写了“两步判（vN 起）”）：规则 8 换成程序结论，回复格式里的 direction_deviation 跟着改
+      if (T.directionTwoStepSince && T.version >= T.directionTwoStepSince) {
+        if (bt.answers.length !== 1) throw new Error('方向两步判只支持每批 1 份答卷')
+        const dv = programDeviation(bt.answers[0], q, sol)
+        const r8 = /^8\. 方向：.*$/m
+        if (!r8.test(prompt)) throw new Error('评委提示词里找不到规则 8（方向）那一行')
+        prompt = prompt.replace(r8, twoStepRule8(dv))
+        const fmt = '"direction_deviation":{"deviates":false,"listed_reason_ok":false,"quote":""},'
+        if (!prompt.includes(fmt)) throw new Error('评委提示词的输出格式里找不到 direction_deviation')
+        prompt = prompt.replace(fmt, dv.counted && dv.deviates ? '"direction_deviation":{"listed_reason_ok":false,"quote":""},' : '')
+        directionProgram = { [labeled[0].label]: dv }
+      }
+      prompt += RU.rulingsBlock(T); rulingsVersion = T.version
+    }
+  }
   const left = J.findModelNames(prompt)
   if (left.length) throw new Error(`${bt.id} 第 ${bt.no} 批：评委提示词里仍有模型名（${Array.from(new Set(left)).join('、')}），已停下；先查是哪段带进来的`)
-  return { labeled, prompt, rulingsVersion, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])) }
+  return { labeled, prompt, rulingsVersion, directionProgram, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])) }
 }
 
 function seeded(str) {
@@ -344,7 +386,7 @@ async function cmdJudge(o) {
   if (batches.length) batchPrompt(batches[0], rctx) // 评委提示词要全盘 boardText（含 PB 打分），没有 PB 源码时这里抛 Need，不逐批记错
   const rubricOut = await pool(batches, cfg.concurrency, async (bt) => {
     const q = qs.get(bt.id)
-    const { labeled, prompt, labels, rulingsVersion } = batchPrompt(bt, rctx, { rulings: o.rulings !== 'off' })
+    const { labeled, prompt, labels, rulingsVersion, directionProgram } = batchPrompt(bt, rctx, { rulings: o.rulings !== 'off' })
     const batchInfo = { question: bt.id, no: bt.no, of: bt.of, size: labeled.length, seed, labels, promptSha: sha12s(prompt) }
     let reply = null, err = null, per = null
     try {
@@ -360,7 +402,12 @@ async function cmdJudge(o) {
       if (rulingsVersion !== null) RU.setBase(rec, `v${rulingsVersion}`)
       if (err) rec.error = err
       else if (!per.has(x.label)) rec.error = `评委输出漏了答卷 ${x.label}`
-      else { rec.replyJson = per.get(x.label); rec.check = RB.checkRubric(rec.replyJson, q, x.text) }
+      else {
+        rec.replyJson = per.get(x.label)
+        // 两步判：deviates 用程序的值，理由用评委的值；评委原样输出留在 reply 里
+        if (directionProgram) { rec.directionProgram = directionProgram[x.label]; rec.replyJson.direction_deviation = mergeDirection(rec.replyJson.direction_deviation, directionProgram[x.label]) }
+        rec.check = RB.checkRubric(rec.replyJson, q, x.text)
+      }
       writeJson(fileOf(x.ans), rec)
       return rec
     })
@@ -1226,6 +1273,59 @@ function cmdRecheckApply(o) {
     if (JSON.stringify(r.replyJson.items) !== before || complete) writeJson(f, r)
   }
   console.log(`${ruling.id} 导回：套用 ${applied} 条（两位评委各算一次），改变判定 ${changed} 条；缺回复 ${missing.length} 份${missing.length ? `（${missing.slice(0, 10).join('、')}${missing.length > 10 ? '…' : ''}）` : ''}；解析失败 ${bad.length} 份${bad.length ? `：${bad.join('；')}` : ''}；其中用 resolve 重出回复的 ${nResolved} 份${complete ? '' : '。回复没齐，记录的裁决版本先不改'}`)
+}
+
+// ---------- 方向偏离两步判补做（R16）：direction-apply ----------
+// direction-apply --run R [--systems N,T,U] [--recheck R16] [--by 复核者]：
+//   对已导入的评分记录，deviates 改用程序读读盘声明的结果，listed_reason_ok、quote 保留评委的（程序判不偏离的记 false），评委原值存 directionJudge；
+//   给了 --recheck，再读 recheck/<裁决>/plan.json（units: {no, system, id, repeat}）和 replies/NNN.json（{"listed_reason_ok","quote"}，
+//   deviates 一律用程序的），覆盖两位评委记录的理由判定，历史记进 directionRechecks。结果存 rec.directionFinal，单条复核重套时也盖上。可重复跑
+function cmdDirectionApply(o) {
+  const dir = runDir(o)
+  const only = o.systems ? new Set(String(o.systems).split(',').map((x) => x.trim()).filter(Boolean)) : null
+  const files = rubricRecordFiles(dir).filter((f) => !only || only.has(path.basename(path.dirname(f))))
+  const qs = allQuestions(), sols = new Map(), answers = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
+  const date = o.date || new Date().toISOString().slice(0, 10)
+  let res = new Map(), missing = [], bad = [], rdir = null
+  if (o.recheck) {
+    rdir = path.join(dir, 'recheck', String(o.recheck))
+    const plan = readJson(path.join(rdir, 'plan.json'), null)
+    if (!plan) throw new Error(`没有 ${path.join(rdir, 'plan.json')}`)
+    for (const u of plan.units) {
+      const f = ['json', 'md', 'txt'].map((e) => path.join(rdir, 'replies', `${u.no}.${e}`)).find((x) => fs.existsSync(x))
+      if (!f) { missing.push(u.no); continue }
+      const pj = parseDecl(fs.readFileSync(f, 'utf8'))
+      if (!pj.ok || typeof pj.value.listed_reason_ok !== 'boolean') { bad.push(`${u.no}（回复要有 listed_reason_ok 布尔值）`); continue }
+      res.set(`${u.system}/${u.id}#${u.repeat || 1}`, { no: u.no, listed_reason_ok: pj.value.listed_reason_ok, quote: typeof pj.value.quote === 'string' ? pj.value.quote : '', reason: pj.value.reason || pj.value.note || '', file: path.relative(rdir, f) })
+    }
+    if (o.strict && (missing.length || bad.length)) { process.exitCode = 1; throw new Error(`回复没齐（--strict），没有写任何记录：缺 ${missing.length} 份${missing.length ? `（${missing.join('、')}）` : ''}，解析失败 ${bad.length} 份${bad.length ? `：${bad.join('；')}` : ''}`) }
+  }
+  let n = 0, flipped = 0, rechecked = 0
+  for (const f of files) {
+    const r = readJson(f)
+    if (!r || !r.replyJson || r.error) continue
+    const key = `${r.system}/${r.id}#${r.repeat}`, ans = answers.get(key), q = qs.get(r.id)
+    if (!ans || !q) continue
+    if (!sols.has(r.id)) sols.set(r.id, pb.solve(q))
+    const dv = programDeviation(ans, q, sols.get(r.id))
+    const judgeDd = r.directionJudge || (r.replyJsonBeforeRecheck || r.replyJson).direction_deviation || null
+    if (!r.directionJudge) r.directionJudge = judgeDd ? JSON.parse(JSON.stringify(judgeDd)) : { missing: true }
+    let fin = mergeDirection(judgeDd && !judgeDd.missing ? judgeDd : null, dv)
+    if (judgeDd && typeof judgeDd.deviates === 'boolean' && dv.counted && judgeDd.deviates !== dv.deviates) flipped++
+    const x = res.get(key)
+    if (x && dv.counted && dv.deviates) {
+      const before = { listed_reason_ok: fin.listed_reason_ok, quote: fin.quote }
+      fin = Object.assign({}, fin, { listed_reason_ok: x.listed_reason_ok, quote: x.quote, by: `程序判偏离，${o.recheck} 单条复核判理由（${o.by || '未写名'}）` })
+      r.directionRechecks = (r.directionRechecks || []).filter((y) => y.ruling !== o.recheck).concat([{ ruling: o.recheck, no: x.no, before, after: { listed_reason_ok: x.listed_reason_ok, quote: x.quote }, reason: x.reason, by: o.by || '复核评委（未写名）', date, file: x.file }])
+      rechecked++
+    }
+    r.directionProgram = dv
+    r.directionFinal = fin
+    RU.reapply(r)
+    r.check = RB.checkRubric(r.replyJson, q, r.answerText)
+    writeJson(f, r); n++
+  }
+  console.log(`方向两步判：改了 ${n} 份记录（deviates 用程序的值），其中评委原判偏不偏离和程序不同的 ${flipped} 份${o.recheck ? `；${o.recheck} 复核套用 ${rechecked} 份（两位评委各算一次），缺回复 ${missing.length} 份${missing.length ? `（${missing.join('、')}）` : ''}，解析失败 ${bad.length} 份` : ''}`)
 }
 
 function toMarkdown04(v) {
@@ -2151,6 +2251,7 @@ async function main() {
   if (cmd === 'leak-check') return cmdLeakCheck(o)
   if (cmd === 'recheck-plan') return cmdRecheckPlan(o)
   if (cmd === 'recheck-apply') return cmdRecheckApply(o)
+  if (cmd === 'direction-apply') return cmdDirectionApply(o)
   if (cmd === 'import-paste') { cmdImportPaste(o); cmdGrade(o); return cmdReport(o) }
   if (cmd === 'reveal') { cmdReveal(o); return cmdReport(o) }
   if (cmd === 'import-fake') { cmdImportFake(o); cmdGrade(o); return cmdReport(o) }
@@ -2190,4 +2291,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

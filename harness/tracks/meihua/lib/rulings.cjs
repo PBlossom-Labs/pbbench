@@ -13,6 +13,8 @@
 //   - 提示词：F|G|H|I（评委提示词里的口径行标签）｜附在 R2 后｜已定裁决｜不进评委提示词（程序直改）
 //   - 起因：……
 //   - 管：……
+//   - 原文修订：v18（…）＋- 修订前原文：……（可选；原文加句的措辞修订，旧版本提示词用修订前原文）
+//   - 两步判（v18 起）：……（可选；方向偏离由程序读读盘声明判，评委只判理由）
 //   - 视同覆盖：R11（理由）（可选；不改旧判的补充说明：按 R11 评过的记录算按它评过）
 //   - 状态：部分被 R11 取代……（可选）；- 现行原文：……（可选，被部分取代后仍有效的那部分，须逐字取自原文）
 //   - 现行原文（v12 修订）：……（措辞修订：可以不逐字取自原文，但变更日志里 v12 必须是“修订”行）
@@ -64,6 +66,12 @@ function parseRulings(text) {
     // 视同覆盖：R11（理由）——不改旧判的裁决，按所列裁决评过或复核过的记录算按它评过
     r.coveredWith = (/^(R\d+(?:[、,，]\s*R\d+)*)/.exec(field('视同覆盖')) || [, ''])[1].split(/[、,，]\s*/).filter(Boolean)
     if (!r.text) throw new Error(`${r.id} 没有原文`)
+    // 原文修订：v18（…）＋修订前原文：……——定者给原文加句、不改判的措辞修订；v18 以前的版本仍用修订前原文（提示词可复现）
+    const tv = /^v(\d+)/.exec(field('原文修订'))
+    if (tv) { r.textRevised = +tv[1]; r.textBefore = field('修订前原文'); if (!r.textBefore) throw new Error(`${r.id} 写了原文修订，要写“修订前原文”`) }
+    // 两步判（v18 起）：方向偏离由程序读读盘声明判，评委只判理由
+    const ts = /^- 两步判（v(\d+) 起）：/m.exec(sec)
+    if (ts) r.twoStepSince = +ts[1]
     const sb = /被 (R\d+) 取代/.exec(r.status)
     if (sb) r.supersededBy = sb[1]
     // 现行原文必须逐字取自原文（去掉句末标点后是原文的一段），免得改写走样
@@ -94,6 +102,7 @@ function parseRulings(text) {
       if (!add.length) revisions.push(x.v)
     }
     for (const r of rulings) if (!introOf.has(r.id)) throw new Error(`${r.id} 在变更日志里没有“加 ${r.id}”那一行`)
+    for (const r of rulings) if (r.textRevised && !revisions.includes(r.textRevised)) throw new Error(`${r.id} 的原文写的是 v${r.textRevised} 修订，变更日志里 v${r.textRevised} 不是修订行`)
     for (const r of rulings) if (r.currentRevised && !revisions.includes(r.currentRevised)) throw new Error(`${r.id} 的现行原文写的是 v${r.currentRevised} 修订，变更日志里 v${r.currentRevised} 不是修订行`)
   } else {
     if (rulings.length !== version) throw new Error(`裁决表版本 v${version} 和条数 ${rulings.length} 不符（没有变更日志时版本号＝条数）`)
@@ -101,7 +110,8 @@ function parseRulings(text) {
     if (rulings.some((r) => r.currentRevised)) throw new Error('现行原文写了修订版本，表里却没有变更日志')
   }
   rulings.forEach((r) => { r.since = introOf.get(r.id) })
-  return { version, rulings, revisions, byId: new Map(rulings.map((r) => [r.id, r])) }
+  const ts = rulings.filter((r) => r.twoStepSince).map((r) => r.twoStepSince)
+  return { version, rulings, revisions, byId: new Map(rulings.map((r) => [r.id, r])), directionTwoStepSince: ts.length ? Math.min(...ts) : null }
 }
 function loadRulings(file = rulingsPath()) {
   if (!file || !fs.existsSync(file)) return null
@@ -111,6 +121,7 @@ function loadRulings(file = rulingsPath()) {
 // 某条裁决在版本 upTo 下生效的文字：取代它的裁决已在版本内，就用“现行原文”
 // 修订过的现行原文（currentRevised）只在修订版本起用；之前的版本用修订前的写法（previousText，没有就用原文）
 function textAt(r, upTo, T) {
+  if (!r.supersededBy) return r.textRevised && r.textRevised > upTo ? r.textBefore : r.text
   const sup = r.supersededBy && T ? T.byId.get(r.supersededBy).since : r.supersededBy ? +String(r.supersededBy).replace(/^R/, '') : Infinity
   if (sup > upTo) return r.text
   if (r.currentRevised && r.currentRevised > upTo) return r.previousText || r.text
@@ -334,6 +345,8 @@ function reapply(rec) {
   }
   const fe = Array.isArray(base.fatal_errors) ? base.fatal_errors : []
   for (const m of rec.fatalMarks || []) if (fe[m.idx] && typeof fe[m.idx] === 'object') fe[m.idx].rulingExcluded = m.ruling
+  // 方向偏离（两步判：程序定偏不偏离，评委或复核定理由）：最终结果存在 rec.directionFinal，每次重套都盖上
+  if (rec.directionFinal) base.direction_deviation = clone(rec.directionFinal)
   rec.replyJson = base
   return rec
 }

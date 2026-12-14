@@ -188,6 +188,18 @@ check('复核规则 rules：两边不同→复核；答卷没写取法→程序�
   assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '只报日期').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取甲日').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取最早').status, 'recheck')
+  // 原文修订：旧版本用修订前原文；两步判从哪版起
+  {
+    const t3 = RU.parseRulings(['版本：v2', '', '| v1 | d | 加 R1 |', '| v2 | d | 修订（不算新裁决）：R1 加句 |', '', '## R1 · a', '- 原文：甲乙', '- 原文修订：v2（加句）', '- 修订前原文：甲', '- 两步判（v2 起）：程序判偏离', ''].join('\n'))
+    const r1 = t3.byId.get('R1')
+    assert.strictEqual(RU.textAt(r1, 1, t3), '甲'); assert.strictEqual(RU.textAt(r1, 2, t3), '甲乙'); assert.strictEqual(t3.directionTwoStepSince, 2)
+  }
+  // 两步判导入：deviates 用程序的，理由用评委的；程序判不偏离的理由记 false
+  {
+    const EV = require('./eval.cjs')
+    assert.deepStrictEqual([EV.mergeDirection({ deviates: false, listed_reason_ok: true, quote: 'q' }, { counted: true, deviates: true, declared: '顺', program: '平', nearLine: false })].map((x) => [x.deviates, x.listed_reason_ok, x.quote]), [[true, true, 'q']])
+    assert.deepStrictEqual([EV.mergeDirection({ deviates: true, listed_reason_ok: true, quote: 'q' }, { counted: true, deviates: false, declared: '阻', program: '平', nearLine: true })].map((x) => [x.deviates, x.listed_reason_ok]), [[false, false]])
+  }
   // 视同覆盖：所列裁决评过就算评过
   {
     const t2 = RU.parseRulings(['版本：v2', '', '| v1 | d | 加 R1 |', '| v2 | d | 加 R2 |', '', '## R1 · a', '- 原文：甲', '', '## R2 · b', '- 原文：乙', '- 视同覆盖：R1（判法一致）', ''].join('\n'))
