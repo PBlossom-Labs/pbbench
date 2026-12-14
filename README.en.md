@@ -86,7 +86,7 @@ node harness/tracks/meihua/eval.cjs report --run trial
 node harness/tracks/meihua/eval.cjs make-paste --run web
 ```
 
-Send `runs/web/paste/PBB-paper.md` to the model as-is. It answers 5 items per reply; reply "继续" (continue) until it prints 【全部答完】, then send `PBB-round2.md` in the same chat. Copy the whole conversation into `runs/web/paste/answers/A.md`. Use a letter as the code name and keep the model mapping to yourself until judging is done. For repeat attempts by the same model, start a fresh chat and save them as `A-r2.md`, `A-r3.md`. A one-item-per-chat variant lives in `paste/single/`; see `paste/README.md`.
+Send `runs/web/paste/PBB-paper.md` to the model as-is. Pasting the full text is safest; if you upload it as a file, also type a line such as "Start answering per the file", since many chat apps will not start on a bare attachment. It answers 5 items per reply; reply "继续" (continue) until it prints 【全部答完】, then send `PBB-round2.md` in the same chat. Copy the whole conversation into `runs/web/paste/answers/A.md`. Use a letter as the code name and keep the model mapping to yourself until judging is done. For repeat attempts by the same model, start a fresh chat and save them as `A-r2.md`, `A-r3.md`. A one-item-per-chat variant lives in `paste/single/`; see `paste/README.md`.
 
 ```sh
 node harness/tracks/meihua/eval.cjs import-paste --run web
