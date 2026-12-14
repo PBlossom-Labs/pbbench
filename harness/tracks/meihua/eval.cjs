@@ -13,6 +13,8 @@
 //   import-paste 读 paste/answers/：A.md 是整段对话导出（按【Sxx】【Sxx-2】切开），<代号>/Sxx-r1.md 是分题回答；再跑 grade、report
 //   reveal       --map A=模型甲,B=模型乙：评完再填代号对应的模型（写 reveal.json），之前报告只显示代号
 //   render       不调接口，把评委提示词写成文件（读 --from 目录的 ans/，写 prompts/），交给别处的评委
+//   recheck-plan 裁决表新加一条后（STANDARD 7.1）：--ruling R7 [--systems C,D]，找受影响的评分点判定，写单条复核提示词到 runs/<run>/recheck/<裁决>/
+//   recheck-apply 读 recheck/<裁决>/replies/ 的复核结果，覆盖两位评委记录里那一条（留 rechecks 历史，可重复跑）；程序直改的裁决直接标记
 //   维护用：items（内部试点批次的条目分析）、make-q、make-template、import-fake（导入旧格式批次）；输出带内部稿名，不对外
 //
 // 常用参数：
@@ -31,6 +33,7 @@
 //   --search on|off --thinking on|off   ask 用：记进答题条件（联网、深度思考开关）；网页版的写在 paste/answers/conditions.json
 //   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 20 题：一份卷一次发送答完，截断了才发“继续”）
 //   环境变量 PBB_DEVSET   旧版全盘题集 DEV-SET.md 的路径（不随 PBB 发布；不给就找 tracks/meihua/DEV-SET.md）
+//   环境变量 PBB_RULINGS   裁决表 RULINGS.md（不随 PBB 发布；不给就找 DEV-SET 同目录的 RULINGS.md）
 //   环境变量 PBB_EXAM_RUBRIC   考试题评分点（不随 PBB 发布；不给就找 DEV-SET 同目录的 EXAM-v0.1.md）；有它时考试题按评分点走逐条评委，报告出“考试题”主分
 'use strict'
 const fs = require('fs')
@@ -47,6 +50,7 @@ const { splitAnswer, parseDecl, parseDeclLine } = require('./lib/parse.cjs')
 const { gradeAll, NEED_JUDGE } = require('./lib/grade.cjs')
 const S100 = require('./lib/score100.cjs')
 const J = require('./lib/judge.cjs')
+const RU = require('./lib/rulings.cjs')
 
 const PATHS = require('../../core/paths.cjs')
 const { sha12, readJson, writeJson, readTree, pct, pctf, countBy, makeMetaLogger } = require('../../core/report.cjs')
@@ -980,6 +984,8 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
     disclaimerMissing: rows.filter((r) => r.disclaimer === false).map((r) => `${r.system} ${r.id}#${r.repeat}`),
     unitExempt: pilotGrades.filter((g) => !g.error && [g.A.records, g.turn2 ? g.turn2.A.records : []].flat().some((x) => x.exempt)).map((g) => `${g.system} ${g.id}#${g.repeat}`),
+    rulingDropped: rows.flatMap((r) => Object.entries(r.checks).flatMap(([j, c]) => (c.rulingDropped || []).map((t) => `${j} ${r.system} ${r.id}#${r.repeat}：${t}`))),
+    rulings: rulingsSummary(recs, systems),
     unitDropped: rows.flatMap((r) => Object.entries(r.checks).flatMap(([j, c]) => (c.unitDropped || []).map((t) => `${j} ${r.system} ${r.id}#${r.repeat}：${t}`))),
     batchNotes: Array.from(new Set(recs.filter((r) => r.batch && r.batch.note).map((r) => `${r.judge} ${r.batch.question}-b${r.batch.no}：${r.batch.note}`))).sort(),
     selfDerivedSuspects: pilotGrades.filter((g) => !g.error).flatMap((g) => [g.A.records, g.turn2 ? g.turn2.A.records : []].flat().filter((x) => x.selfDerivedSuspect).map((x) => `${g.system} ${g.id}：${x.selfDerivedSuspect}`)),
@@ -994,6 +1000,171 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   // 逐份逐条的判定留给 items 子命令用，不写进 report.json
   Object.defineProperty(result, '_rows', { value: rows, enumerable: false })
   return result
+}
+
+// ---------- 裁决版本（STANDARD 7.1）----------
+// 各家评分记录在哪个裁决表版本下评（rulings.base）、后来单条复核补到哪条（rulings.applied）；和现行裁决表比，缺的打 ⚠
+function rulingsSummary(recs, systems) {
+  const T = RU.loadRulings()
+  const out = { table: T ? { version: T.version, file: path.basename(T.file) } : null, systems: {} }
+  for (const s of systems) {
+    const rs = recs.filter((r) => r.system === s)
+    const forms = countBy(rs, (r) => r.rulingsVersion || '未记')
+    const ups = rs.map((r) => RU.coveredUpTo(r))
+    const known = ups.filter((x) => x !== null)
+    const missing = T ? T.rulings.map((x) => x.id).filter((id) => rs.some((r) => { const c = RU.coveredSet(r); return !c || !c.has(id) })) : []
+    const missingCount = T ? Object.fromEntries(missing.map((id) => [id, rs.filter((r) => { const c = RU.coveredSet(r); return !c || !c.has(id) }).length])) : {}
+    out.systems[s] = { records: rs.length, forms, upToMin: known.length === rs.length && known.length ? Math.min(...known) : null, upToMax: known.length ? Math.max(...known) : null, unrecorded: rs.length - known.length, missing, missingCount, rechecks: rs.reduce((a, r) => a + (r.rechecks || []).length, 0) }
+  }
+  const mins = Object.values(out.systems).map((x) => x.upToMin)
+  out.uneven = new Set(mins).size > 1 || Object.values(out.systems).some((x) => x.upToMin !== x.upToMax || x.unrecorded)
+  return out
+}
+function rulingsMarkdown(R) {
+  if (!R || !Object.keys(R.systems).length) return []
+  const T = R.table
+  const L = ['', '### 裁决版本', '', T ? `现行裁决表：${T.file} v${T.version}（版本号＝裁决条数；评委口径以表为准）。“覆盖到”指这家全部记录都按 R1…Rk 评过或单条复核过的最大 k；写法“v0＋R1–R4（重判）”＝初评时没有裁决，后来按 R1–R4 重判；“仅起因条”＝只改了引出这条裁决的那一处，不算整家补过。` : '没找到裁决表（PBB_RULINGS 或 PBB_DEVSET 同目录的 RULINGS.md），只列记录上写的版本。', '']
+  const warnAll = R.uneven || (T && Object.values(R.systems).some((x) => x.upToMin !== T.version))
+  if (warnAll) L.push('> ⚠ **各家评分所用的裁决版本不一致，或没跟上现行裁决表**：分数比较时要看下表的“缺的裁决”。按 STANDARD 7.1，缺的裁决只单条复核受影响的评分点（eval.cjs recheck-plan / recheck-apply），不整轮重评。', '')
+  L.push('| 代号 | 记录数（两位评委合计） | 裁决版本（记录数） | 覆盖到 | 单条复核条数 | 缺的裁决（缺的记录数） |', '|---|---|---|---|---|---|')
+  for (const [s, x] of Object.entries(R.systems)) {
+    const up = x.upToMin === null ? '未记' : x.upToMin === x.upToMax ? `v${x.upToMin}` : `v${x.upToMin}–v${x.upToMax}`
+    const warn = T && (x.upToMin !== T.version || x.unrecorded) ? '⚠ ' : ''
+    L.push(`| ${s} | ${x.records} | ${Object.entries(x.forms).map(([k, n]) => `${k}（${n}）`).join('；')} | ${warn}${up} | ${x.rechecks} | ${x.missing.length ? x.missing.map((id) => `${id}（${x.missingCount[id]}）`).join('、') : '—'} |`)
+  }
+  L.push('')
+  return L
+}
+
+// ---------- 单条复核（STANDARD 7.1）：recheck-plan / recheck-apply ----------
+// recheck-plan --run R --ruling R7 [--systems C,D] ：按裁决表里这条的复核规则找受影响的判定，
+//   单条复核：写 runs/<run>/recheck/<裁决>/prompts/NNN.txt、plan.json（对照表）、summary.md；程序直改：只写 plan.json 和 summary.md（含判不准的清单）
+// recheck-apply --run R --ruling R7 [--by 复核者] [--date YYYY-MM-DD]：读 recheck/<裁决>/replies/NNN.json（{"hit","quote"}），
+//   覆盖两位评委记录里那一条，记录里留 rechecks 历史；程序直改的裁决直接标记。可重复跑：每次从原判重新套
+function rubricRecordFiles(dir) {
+  const base = path.join(dir, 'judge', 'rubric'), out = []
+  if (!fs.existsSync(base)) return out
+  for (const j of fs.readdirSync(base).sort()) for (const s of fs.readdirSync(path.join(base, j)).sort()) for (const f of fs.readdirSync(path.join(base, j, s)).sort()) if (f.endsWith('.json')) out.push(path.join(base, j, s, f))
+  return out
+}
+function recheckSetup(o) {
+  const T = RU.loadRulings()
+  if (!T) throw new Error('找不到裁决表：设 PBB_RULINGS，或把 RULINGS.md 放在 PBB_DEVSET 同目录')
+  const ruling = T.byId.get(String(o.ruling || ''))
+  if (!ruling) throw new Error(`裁决表 v${T.version} 里没有 ${o.ruling}（用 --ruling R7 这样的编号）`)
+  if (!ruling.config) throw new Error(`${ruling.id} 没有“复核规则”，程序不知道它管哪些判定`)
+  const dir = runDir(o)
+  const only = o.systems ? new Set(String(o.systems).split(',').map((x) => x.trim()).filter(Boolean)) : null
+  const files = rubricRecordFiles(dir).filter((f) => !only || only.has(path.basename(path.dirname(f))))
+  const recs = files.map((f) => ({ f, r: readJson(f) })).filter((x) => x.r && x.r.replyJson && !x.r.error)
+  return { T, ruling, dir, only, recs, out: path.join(dir, 'recheck', ruling.id) }
+}
+function cmdRecheckPlan(o) {
+  const { T, ruling, dir, only, recs, out } = recheckSetup(o)
+  const cfg = ruling.config
+  fs.mkdirSync(out, { recursive: true })
+  const head = [`# 单条复核 ${ruling.id}（${ruling.title}）`, '', `裁决表 v${T.version}；范围：${only ? Array.from(only).join('、') : '全部代号'}；生成于 ${new Date().toISOString().slice(0, 10)}。`, '', `原文：${ruling.text}`, '', `复核规则：${cfg.hint || JSON.stringify(cfg)}`, '']
+  if (cfg.mode === 'fatal-exclude') {
+    const yes = [], unsure = []
+    for (const { r } of recs) (Array.isArray(r.replyJson.fatal_errors) ? r.replyJson.fatal_errors : []).forEach((fe) => {
+      const v = RU.fatalVerdict(cfg, fe), line = `${r.system} ${r.id}#${r.repeat} ${r.judge}：${[fe.quote, fe.note].filter(Boolean).join('——')}`
+      if (v === 'yes') yes.push(line); else if (v === 'unsure') unsure.push(line)
+    })
+    writeJson(path.join(out, 'plan.json'), { ruling: ruling.id, mode: cfg.mode, tableVersion: T.version, systems: only ? Array.from(only) : null, exclude: yes, unsure })
+    const bySys = countBy(yes, (l) => l.split(' ')[0])
+    fs.writeFileSync(path.join(out, 'summary.md'), head.concat([`程序直改，不派评委。评委记录 ${recs.length} 份；不再计一般错项的评委意见 ${yes.length} 条（${Object.entries(bySys).map(([k, n]) => `${k} ${n}`).join('，')}）；判不准、暂不动、等人定的 ${unsure.length} 条。`, '', '## 判不准的条目（讲应期，但同一条里还混了别的问题）', '', ...unsure.map((l) => `- ${l}`), '', '## 不再计一般错项的条目', '', ...yes.map((l) => `- ${l}`), '']).join('\n'))
+    console.log(`${ruling.id} 程序直改：${yes.length} 条不再计一般错项，${unsure.length} 条判不准（见 ${path.relative(process.cwd(), path.join(out, 'summary.md'))}）`)
+    return { yes, unsure }
+  }
+  // 单条复核：按答卷分组（两位评委的记录合成一组）
+  const ans = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
+  const groups = new Map()
+  for (const { r } of recs) {
+    const key = `${r.system}/${r.id}#${r.repeat}`
+    if (!groups.has(key)) groups.set(key, { key, system: r.system, id: r.id, repeat: r.repeat, answerText: judgedTextOf(ans.get(key)), recs: {} })
+    groups.get(key).recs[r.judge] = r
+  }
+  const { units } = RU.findAffected(ruling, Array.from(groups.values()), allQuestions())
+  const base = ruling.appendTo ? T.byId.get(ruling.appendTo) : null
+  const todo = units.filter((u) => u.status === 'recheck')
+  // 编号按固定种子打乱，提示词里不带代号、题号以外的来源信息
+  const r = seeded(`recheck|${ruling.id}`)
+  const order = todo.slice()
+  for (let i = order.length - 1; i > 0; i--) { const k = Math.floor(r() * (i + 1)); [order[i], order[k]] = [order[k], order[i]] }
+  const pdir = path.join(out, 'prompts')
+  fs.rmSync(pdir, { recursive: true, force: true }); fs.mkdirSync(pdir, { recursive: true }); fs.mkdirSync(path.join(out, 'replies'), { recursive: true })
+  let chars = 0
+  order.forEach((u, i) => {
+    u.no = String(i + 1).padStart(3, '0')
+    const p = RU.recheckPrompt({ itemText: u.itemText, answerText: groups.get(u.key).answerText, ruling, base })
+    const left = J.findModelNames(p)
+    if (left.length) throw new Error(`${u.key} 第 ${u.n} 条：复核提示词里仍有模型名（${Array.from(new Set(left)).join('、')}），已停下`)
+    fs.writeFileSync(path.join(pdir, `${u.no}.txt`), p)
+    chars += Array.from(p).length
+  })
+  const cnt = (f) => units.filter(f).length
+  const perSys = {}
+  for (const u of units) { const x = (perSys[u.system] = perSys[u.system] || { all: 0, consistent: 0, recheck: 0 }); x.all++; x[u.status]++ }
+  const reasons = countBy(units, (u) => `${u.status === 'recheck' ? '复核' : '不动'}：${u.reason.replace(/（.*）/, '')}`)
+  writeJson(path.join(out, 'plan.json'), { ruling: ruling.id, mode: cfg.mode, tableVersion: T.version, systems: only ? Array.from(only) : Array.from(new Set(units.map((u) => u.system))).sort(), units })
+  // 额度粗估：一份完整评委提示词约 17k 字，两位评委各评 60 份约用 5 小时额度的 3 个点 ⇒ 每千字约 3/(120×17) 点
+  const PER_K = 3 / (120 * 17)
+  const est = (k) => Math.round(chars / 1000 * PER_K * k * 100) / 100
+  const sum = head.concat([
+    `| 代号 | 受影响类型的判定（答卷×条） | 判法已与新句一致（不动） | 要单条复核 |`, '|---|---|---|---|',
+    ...Object.entries(perSys).sort().map(([s, x]) => `| ${s} | ${x.all} | ${x.consistent} | ${x.recheck} |`),
+    `| 合计 | ${units.length} | ${cnt((u) => u.status === 'consistent')} | ${todo.length} |`, '',
+    `（每个“判定”是一份答卷的一条评分点，两位评委算一个；两位评委判法不同的，只要一边可能和新句不一致就复核，复核一次的结果同时用于两位评委。两位评委各自的判定数是上表的 2 倍。）`, '',
+    '原因分布：', '', ...Object.entries(reasons).map(([k, n]) => `- ${k}：${n}`), '',
+    `提示词 ${todo.length} 份，共 ${chars} 字，平均 ${todo.length ? Math.round(chars / todo.length) : 0} 字（一份完整评委提示词约 17k 字）。`,
+    `额度粗估（按“两位评委各评 60 份完整提示词约用 5 小时额度的 3 个点”按字数折算，只算输入；单条复核输出很短）：一位复核评委约 ${est(1)} 个点，两位各评一次约 ${est(2)} 个点。实际还有每次调用的固定开销（系统提示、子代理启动），条数多时会明显高于按字数折算的数。`, '',
+    `文件：prompts/NNN.txt（编号已打乱）；对照表 plan.json；回复放 replies/NNN.json（{"hit":true|false,"quote":"……"}），再跑 recheck-apply。`, '',
+  ])
+  fs.writeFileSync(path.join(out, 'summary.md'), sum.join('\n'))
+  console.log(`${ruling.id}：受影响类型的判定 ${units.length} 条，已一致 ${units.length - todo.length} 条，要单条复核 ${todo.length} 条（提示词 ${todo.length} 份，共 ${chars} 字）`)
+  return { units, todo, chars }
+}
+function cmdRecheckApply(o) {
+  const { T, ruling, out, recs } = recheckSetup(o)
+  const plan = readJson(path.join(out, 'plan.json'), null)
+  if (!plan) throw new Error(`没有 ${path.join(out, 'plan.json')}：先跑 recheck-plan`)
+  const date = o.date || new Date().toISOString().slice(0, 10)
+  const scope = plan.systems ? new Set(plan.systems) : null
+  const inScope = recs.filter(({ r }) => !scope || scope.has(r.system))
+  if (ruling.config.mode === 'fatal-exclude') {
+    let ex = 0, un = 0
+    for (const { f, r } of inScope) {
+      const x = RU.applyFatalExclude(r, ruling)
+      ex += x.excluded; un += x.unsure.length
+      RU.setApplied(r, { id: ruling.id, how: '程序直改', date, note: `裁决表 v${T.version}` })
+      writeJson(f, r)
+    }
+    console.log(`${ruling.id} 程序直改：${inScope.length} 份记录，不再计一般错项 ${ex} 条，判不准未动 ${un} 条`)
+    return
+  }
+  const rdir = path.join(out, 'replies')
+  const results = new Map(), missing = [], bad = []
+  for (const u of plan.units.filter((x) => x.status === 'recheck')) {
+    const f = ['json', 'md', 'txt'].map((e) => path.join(rdir, `${u.no}.${e}`)).find((x) => fs.existsSync(x))
+    if (!f) { missing.push(u.no); continue }
+    let rep
+    try { rep = RU.parseRecheckReply(fs.readFileSync(f, 'utf8')) } catch (e) { bad.push(`${u.no}（${e.message}）`); continue }
+    if (!results.has(u.key)) results.set(u.key, [])
+    results.get(u.key).push({ n: u.n, hit: rep.hit, quote: rep.quote, file: path.relative(out, f) })
+  }
+  const complete = !missing.length && !bad.length
+  let changed = 0, applied = 0
+  for (const { f, r } of inScope) {
+    const key = `${r.system}/${r.id}#${r.repeat}`
+    const res = results.get(key) || []
+    const before = JSON.stringify(r.replyJson.items)
+    RU.applyRechecks(r, ruling, res, { by: o.by || '', date })
+    for (const x of res) { applied++; const b = (r.rechecks.find((y) => y.ruling === ruling.id && y.n === x.n) || {}).before; if (b && b.hit !== x.hit) changed++ }
+    // 这条裁决的复核全部回来了，这份记录才算按它评过
+    if (complete) RU.setApplied(r, { id: ruling.id, how: '单条复核', date, note: `裁决表 v${T.version}` })
+    if (JSON.stringify(r.replyJson.items) !== before || complete) writeJson(f, r)
+  }
+  console.log(`${ruling.id} 导回：套用 ${applied} 条（两位评委各算一次），改变判定 ${changed} 条；缺回复 ${missing.length} 份${missing.length ? `（${missing.slice(0, 10).join('、')}${missing.length > 10 ? '…' : ''}）` : ''}；解析失败 ${bad.length} 份${bad.length ? `：${bad.join('；')}` : ''}${complete ? '' : '。回复没齐，记录的裁决版本先不改'}`)
 }
 
 function toMarkdown04(v) {
@@ -1134,6 +1305,8 @@ function toMarkdown04(v) {
   if (v.caliber.biggest.length) L.push('', '变化最大的 10 份（口径不稳的地方先看这些）：', '', ...v.caliber.biggest.map((x) => `- ${x.key}：${x.before} → ${x.after}（${x.delta > 0 ? '+' : ''}${x.delta}）`))
   if (v.history && v.history.length > 1) { L.push('', '历次口径记下的总分（score-history.json）：', '', `| 口径 | ${Object.keys(v.systems).join(' | ')} |`, `|---|${Object.keys(v.systems).map(() => '---').join('|')}|`); v.history.forEach((h) => L.push(`| ${h.label}（${h.time.slice(0, 10)}）${h.note ? `｜**${h.note}**` : ''} | ${Object.keys(v.systems).map((s) => h.totals[s] ?? '—').join(' | ')} |`)) }
   if (v.unitExempt.length) L.push('', `**答题盘没有应期单位行（旧批次），免掉 unit 留空**：${v.unitExempt.length} 份回答的 timing.unit 留空没记一般项。`)
+  if (v.rulingDropped && v.rulingDropped.length) L.push('', `按裁决表“程序直改”的裁决不计一般错项的评委意见：${v.rulingDropped.length} 条。`, '', '<details><summary>按裁决不计的评委意见</summary>', '', ...v.rulingDropped.map((x) => `- ${x}`), '', '</details>')
+  L.push(...rulingsMarkdown(v.rulings))
   L.push('', `评委 fatal 里说“应期单位没给／unit 留空”的，降为不计（不进一般项，也不进读错盘）：${v.unitDropped.length} 条。`)
   if (v.unitDropped.length) L.push('', '<details><summary>降为不计的评委意见</summary>', '', ...v.unitDropped.map((x) => `- ${x}`), '', '</details>')
   if (v.batchNotes.length) L.push('', '**这几批评委提示词有问题，请注意**：', '', ...v.batchNotes.map((x) => `- ${x}`))
@@ -1914,6 +2087,8 @@ async function main() {
   if (cmd === 'make-q') return cmdMakeQ(o)
   if (cmd === 'make-paste') return cmdMakePaste(o)
   if (cmd === 'leak-check') return cmdLeakCheck(o)
+  if (cmd === 'recheck-plan') return cmdRecheckPlan(o)
+  if (cmd === 'recheck-apply') return cmdRecheckApply(o)
   if (cmd === 'import-paste') { cmdImportPaste(o); cmdGrade(o); return cmdReport(o) }
   if (cmd === 'reveal') { cmdReveal(o); return cmdReport(o) }
   if (cmd === 'import-fake') { cmdImportFake(o); cmdGrade(o); return cmdReport(o) }
@@ -1953,4 +2128,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

@@ -124,7 +124,18 @@ node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-shor
 
 主榜用的就是这种短格式。`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：200–300 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。考试题出成三份卷，每份 20 题，一条回复全部答完：每份卷一次发送，回复被截断时才补一句“继续”。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。每个代号的 App 名和联网、深度思考开关写进 `paste/answers/conditions.json`（如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`）。短格式下网页版和 API（`ask --format web-short`）的答卷可以放进同一个 run，报告按“答题条件”分行；短格式和三段格式不能混在一个 run。
 
-**4. 跑自测**
+**4. 评分途中新定裁决后，单条复核（STANDARD 7.1）**
+
+```sh
+export PBB_RULINGS=/path/to/RULINGS.md        # 裁决表，不随 PBB 发布；不给就找 PBB_DEVSET 同目录的 RULINGS.md
+node harness/tracks/meihua/eval.cjs recheck-plan  --run trial --ruling R7 --systems A,B
+node harness/tracks/meihua/eval.cjs recheck-apply --run trial --ruling R7 --by judge-a
+node harness/tracks/meihua/eval.cjs report --run trial
+```
+
+裁决表每条裁决带一段“复核规则”json，写它管哪类评分点（按条文正则选）、什么样的判定可能和新句不一致（例如“判了做到”“判了没做到且答卷提到某字样”）。`recheck-plan` 按规则找出受影响的判定，两位评委判法不同的同一条也算一个，在 `runs/<run>/recheck/<裁决编号>/` 写出单条复核提示词（只含这条评分点、答卷交给评委的那段原文和新裁决原文，生成后扫一遍模型名）、对照表 `plan.json` 和数量统计 `summary.md`（含额度粗估）。复核评委的回复存成 `replies/NNN.json`（`{"hit":true,"quote":"回答原句"}`），`recheck-apply` 把结果同时覆盖到两位评委的记录，原判和改判记在记录的 `rechecks` 里，每次都从原判重新套，可重复跑；回复齐了才把记录的裁决版本（`rulingsVersion`）记成含这条裁决。复核规则 `mode` 写 `fatal-exclude` 的裁决由程序直改（某类评委意见不再计一般错项），不派评委，`recheck-plan` 会把判不准的条目单独列出来。报告的“裁决版本”一节列出各家在哪个版本下评、单条复核补到哪条，版本不一致时打 ⚠。
+
+**5. 跑自测**
 
 ```sh
 node harness/tracks/meihua/selftest.cjs

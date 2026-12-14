@@ -192,6 +192,8 @@ function checkRubric(reply, q, answerText, opts = {}) {
   const fatalAll = (Array.isArray(reply.fatal_errors) ? reply.fatal_errors : Array.isArray(reply.fatal) ? reply.fatal : []).filter((x) => x && (typeof x === 'object' ? (x.quote || x.note || x.type) : String(x).trim())).map((x) => {
     if (typeof x === 'object') {
       const text = [x.quote, x.note].filter(Boolean).join('——') || String(x.type)
+      // 裁决表里“程序直改”的裁决（如应期错只扣一次）标过的条目：不进读错盘，也不进一般错项（原判留在记录的 replyJsonBeforeRecheck）
+      if (x.rulingExcluded) return { text, quote: x.quote || '', fatal: false, dropped: true, type: `裁决 ${x.rulingExcluded}：不计一般错项`, by: '裁决表' }
       if (MISREAD_TYPES.includes(x.type)) return { text, quote: x.quote || '', fatal: true, type: x.type, by: '评委标类' }
       if (x.type) return { text, fatal: false, type: '降为一般错项', by: '评委标类' }
       return Object.assign({ text, by: '关键词' }, classifyFatal(text))
@@ -200,13 +202,14 @@ function checkRubric(reply, q, answerText, opts = {}) {
   })
   // 评委说“题目没写应期单位”“unit 留空”这类：答题盘本来就没给单位（PILOT-S 盘面），不计——不进读错盘，也不进一般项
   for (const x of fatalAll) if (UNIT_COMPLAINT.test(x.text)) Object.assign(x, { fatal: false, dropped: true, type: '不计（应期单位没给）' })
-  const unitDropped = fatalAll.filter((x) => x.dropped).map((x) => x.text)
+  const unitDropped = fatalAll.filter((x) => x.dropped && x.by !== '裁决表').map((x) => x.text)
+  const rulingDropped = fatalAll.filter((x) => x.dropped && x.by === '裁决表').map((x) => x.text)
   const fatal = fatalAll.filter((x) => x.fatal).map((x) => x.text)
   const downgraded = fatalAll.filter((x) => !x.fatal && !x.dropped).map((x) => x.text)
   const E = typeof reply.E === 'number' && reply.E >= 0 && reply.E <= 3 ? reply.E : null
   const dd = reply.direction_deviation && typeof reply.direction_deviation === 'object' ? reply.direction_deviation : null
   const t2 = reply.turn2 && typeof reply.turn2 === 'object' ? reply.turn2 : null
-  return { items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }
+  return { items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }
 }
 
 // R＝(做到的正分 − 命中的负分) ÷ 正分总和，截到 0–1。违背原文另扣，每处 3、最多 9（8.2（五））。没判的条目不进分子分母。

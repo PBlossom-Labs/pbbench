@@ -76,6 +76,107 @@ check('匿名：答卷里的模型名、厂商名交评委前替换成〔模型�
 
 // 评委 mock：单答——对说反体用的那份给一条能逐字引出的错句和一条引不出的错句；两两——含“一定能过”的一方输，
 // 两边都不含时永远选第 1 个（模拟位置偏差，换位后应记平局）
+// ---------- 裁决表与单条复核（STANDARD 7.1）：全用假数据，不依赖私有考试题 ----------
+const RU = require('./lib/rulings.cjs')
+const FAKE_RULINGS = ['# 假裁决表', '', '版本：v4', '',
+  '## R1 · 甲', '', '- 日期：2000-01-01', '- 原文：**甲口径**：说出理由才算。', '- 提示词：F', '- 起因：假', '- 管：假类正分', '',
+  '## R2 · 乙补句', '', '- 日期：2000-01-02', '- 原文：且理由要对上盘。', '- 提示词：附在 R1 后', '- 起因：假', '- 管：假类正分', '',
+  '复核规则：', '', '```json', JSON.stringify({ mode: 'recheck', item: { textRe: '^取日', positive: true }, suspect: { judged: 'hit' } }), '```', '',
+  '## R3 · 丙', '', '- 日期：2000-01-03', '- 原文：说一半也算。', '- 提示词：已定裁决', '- 起因：假', '- 管：假类正分', '',
+  '复核规则：', '', '```json', JSON.stringify({ mode: 'recheck', item: { textRe: '^取日', allRe: ['吉', '凶'], positive: true }, suspect: { judged: 'miss', answerRe: '取法' } }), '```', '',
+  '## R4 · 丁', '', '- 日期：2000-01-04', '- 原文：错一次只扣一次。', '- 提示词：不进评委提示词（程序直改）', '- 起因：假', '- 管：假意见', '',
+  '复核规则：', '', '```json', JSON.stringify({ mode: 'fatal-exclude', fatal: { type: '其他', re: '取日', otherRe: '漏读' } }), '```', ''].join('\n')
+const fakeQs = new Map([['X1', { items: [{ n: 1, points: 3, text: '取日先说取法：吉期取甲、凶期取乙' }, { n: 2, points: 2, text: '读全四层' }, { n: 3, points: -5, text: '取日说成别的' }] }]])
+const fakeRec = (judge, h1, extra = {}) => Object.assign({ system: 'Q', id: 'X1', repeat: 1, judge, replyJson: { id: 'A', items: [{ n: 1, hit: h1, quote: h1 ? '按取法取甲日' : '' }, { n: 2, hit: true, quote: '四层' }], fatal_errors: [{ type: '其他', quote: '取日取成乙', note: '类型不对' }, { type: '其他', quote: '取日不对', note: '还漏读一层' }, { type: '生克说反', quote: '金生木' }] } }, extra)
+check('裁决表：解析版本和条目、口径行（补句接在原条后）、已定裁决、版本号必须等于条数', () => {
+  const T = RU.parseRulings(FAKE_RULINGS)
+  assert.strictEqual(T.version, 4); assert.strictEqual(T.rulings.length, 4); assert.strictEqual(T.byId.get('R2').appendTo, 'R1')
+  assert.deepStrictEqual(RU.promptLines(T), ['F. **甲口径**：说出理由才算。且理由要对上盘。'])
+  assert.deepStrictEqual(RU.promptLines(T, { upTo: 1 }), ['F. **甲口径**：说出理由才算。'])
+  assert.deepStrictEqual(RU.settledTexts(T), ['说一半也算。'])
+  assert.throws(() => RU.parseRulings(FAKE_RULINGS.replace('版本：v4', '版本：v5')), /版本/)
+  assert.throws(() => RU.parseRulings(FAKE_RULINGS.replace('## R3 ·', '## R7 ·')), /连续/)
+})
+check('裁决版本：初评版本＋系统补过的才算覆盖，“起因改判”不算；写法清楚', () => {
+  const r = {}
+  RU.setBase(r, 'v0', [{ id: 'R1', how: '重判' }, { id: 'R3', how: '起因改判' }])
+  assert.strictEqual(r.rulingsVersion, 'v0＋R1（重判）；R3 起因改判'); assert.strictEqual(RU.coveredUpTo(r), 1)
+  RU.setApplied(r, { id: 'R2', how: '单条复核' })
+  assert.strictEqual(RU.coveredUpTo(r), 2); assert.ok(!RU.coveredSet(r).has('R3'))
+  RU.setBase(r, 'v3'); assert.strictEqual(RU.coveredUpTo(r), 3)
+  assert.strictEqual(RU.rangeText(['R1', 'R2', 'R3', 'R5']), 'R1–R3、R5')
+})
+check('单条复核找受影响判定：按条文正则选评分点；两位评委只要一边可疑就复核，一条算一个；判法已一致的不动；答卷缺字样的不动', () => {
+  const T = RU.parseRulings(FAKE_RULINGS)
+  const g = (h1a, h1b, ans = '按取法取甲日') => [{ key: 'Q/X1#1', system: 'Q', id: 'X1', repeat: 1, answerText: ans, recs: { a: fakeRec('a', h1a), b: fakeRec('b', h1b) } }]
+  let u = RU.findAffected(T.byId.get('R2'), g(true, false), fakeQs).units
+  assert.strictEqual(u.length, 1); assert.strictEqual(u[0].n, 1); assert.strictEqual(u[0].status, 'recheck'); assert.match(u[0].reason, /判法不同/)
+  u = RU.findAffected(T.byId.get('R2'), g(false, false), fakeQs).units
+  assert.strictEqual(u[0].status, 'consistent')
+  u = RU.findAffected(T.byId.get('R3'), g(false, false), fakeQs).units
+  assert.strictEqual(u[0].status, 'recheck')
+  u = RU.findAffected(T.byId.get('R3'), g(false, false, '只报了甲日'), fakeQs).units
+  assert.strictEqual(u[0].status, 'consistent'); assert.match(u[0].reason, /没有复核规则要求的字样/)
+  assert.throws(() => RU.findAffected(T.byId.get('R1'), g(true, true), fakeQs), /没有单条复核规则/)
+})
+check('单条复核提示词：只有评分点、答卷原文、新裁决（补句附原条）；不带别的条目和代号；能扫出漏网模型名', () => {
+  const T = RU.parseRulings(FAKE_RULINGS)
+  const p = RU.recheckPrompt({ itemText: fakeQs.get('X1').items[0].text, answerText: '按取法取甲日', ruling: T.byId.get('R2'), base: T.byId.get('R1') })
+  assert.ok(p.includes('取日先说取法') && p.includes('按取法取甲日') && p.includes('且理由要对上盘。') && p.includes('说出理由才算'))
+  assert.ok(!p.includes('读全四层') && !p.includes('Q/X1')); assert.strictEqual(J.findModelNames(p).length, 0)
+  assert.ok(J.findModelNames(RU.recheckPrompt({ itemText: 'x', answerText: '我是 Claude', ruling: T.byId.get('R2') })).length > 0)
+  assert.deepStrictEqual(RU.parseRecheckReply('```json\n{"hit":true,"quote":"甲日"}\n```'), { hit: true, quote: '甲日' })
+  assert.deepStrictEqual(RU.parseRecheckReply('{"hit":false,"quote":"多余"}'), { hit: false, quote: '' })
+  assert.throws(() => RU.parseRecheckReply('{"quote":"x"}'), /hit/)
+})
+check('单条复核导回：覆盖那一条、留原判和历史；重复跑结果不变；换结果再跑从原判重新套', () => {
+  const T = RU.parseRulings(FAKE_RULINGS), R2 = T.byId.get('R2')
+  const r = fakeRec('a', true)
+  RU.applyRechecks(r, R2, [{ n: 1, hit: false, quote: '' }], { by: '复核甲', date: '2000-01-05', file: 'replies/001.json' })
+  assert.strictEqual(r.replyJson.items[0].hit, false); assert.strictEqual(r.replyJsonBeforeRecheck.items[0].hit, true)
+  assert.strictEqual(r.rechecks.length, 1); assert.deepStrictEqual(r.rechecks[0].before, { hit: true, quote: '按取法取甲日' }); assert.strictEqual(r.rechecks[0].by, '复核甲')
+  const once = JSON.stringify(r)
+  RU.applyRechecks(r, R2, [{ n: 1, hit: false, quote: '' }], { by: '复核甲', date: '2000-01-05', file: 'replies/001.json' })
+  assert.strictEqual(JSON.stringify(r), once)
+  RU.applyRechecks(r, R2, [{ n: 1, hit: true, quote: '取甲日' }], { by: '复核乙' })
+  assert.strictEqual(r.rechecks.length, 1); assert.strictEqual(r.replyJson.items[0].quote, '取甲日'); assert.strictEqual(r.rechecks[0].before.hit, true)
+})
+check('程序直改裁决：命中的评委意见不再计一般错项（原判留着）、混了别的问题的列为判不准不动、读错盘不受影响；可重复跑', () => {
+  const T = RU.parseRulings(FAKE_RULINGS), R4 = T.byId.get('R4'), RBx = require('./lib/rubric.cjs')
+  const r = fakeRec('a', true)
+  const q = { items: [{ n: 1, points: 3, tier: '基础', text: 'x' }, { n: 2, points: 2, tier: '基础', text: 'y' }] }
+  const before = RBx.checkRubric(r.replyJson, q, '按取法取甲日 四层')
+  assert.strictEqual(before.downgraded.length, 2); assert.strictEqual(before.fatal.length, 1)
+  const x = RU.applyFatalExclude(r, R4)
+  assert.strictEqual(x.excluded, 1); assert.strictEqual(x.unsure.length, 1); assert.match(x.unsure[0].text, /漏读/)
+  const after = RBx.checkRubric(r.replyJson, q, '按取法取甲日 四层')
+  assert.strictEqual(after.downgraded.length, 1); assert.strictEqual(after.fatal.length, 1); assert.strictEqual(after.rulingDropped.length, 1)
+  assert.ok(!r.replyJsonBeforeRecheck.fatal_errors[0].rulingExcluded)
+  const once = JSON.stringify(r); RU.applyFatalExclude(r, R4); assert.strictEqual(JSON.stringify(r), once)
+  // 单条复核和程序直改叠在一起，互不覆盖
+  RU.applyRechecks(r, T.byId.get('R2'), [{ n: 1, hit: false }])
+  assert.strictEqual(r.replyJson.fatal_errors[0].rulingExcluded, 'R4'); assert.strictEqual(r.replyJson.items[0].hit, false)
+})
+check('报告“裁决版本”一节：各家版本不一致、没跟上现行表时打 ⚠', () => {
+  const tmp = path.join(RUNS, 'selftest-rulings'); fs.mkdirSync(tmp, { recursive: true })
+  const f = path.join(tmp, 'RULINGS.md'); fs.writeFileSync(f, FAKE_RULINGS)
+  const old = process.env.PBB_RULINGS; process.env.PBB_RULINGS = f
+  try {
+    const a = {}, b = {}; RU.setBase(a, 'v4'); RU.setBase(b, 'v0', [{ id: 'R1', how: '重判' }])
+    const recs = [Object.assign({ system: 'P' }, a), Object.assign({ system: 'Q' }, b), Object.assign({ system: 'Q' }, b)]
+    const s = E.rulingsSummary(recs, ['P', 'Q'])
+    assert.strictEqual(s.table.version, 4); assert.strictEqual(s.systems.P.upToMin, 4); assert.strictEqual(s.systems.Q.upToMin, 1)
+    assert.deepStrictEqual(s.systems.Q.missing, ['R2', 'R3', 'R4']); assert.ok(s.uneven)
+  } finally { if (old === undefined) delete process.env.PBB_RULINGS; else process.env.PBB_RULINGS = old; fs.rmSync(tmp, { recursive: true, force: true }) }
+})
+check('现行裁决表（私有，有才查）：能解析，带复核规则的条目规则合法', () => {
+  const f = RU.rulingsPath()
+  if (!f || !fs.existsSync(f)) throw new Need('裁决表 RULINGS.md', '私有文件，设 PBB_RULINGS 或 PBB_DEVSET')
+  const T = RU.loadRulings(f)
+  assert.ok(T.version >= 1)
+  for (const r of T.rulings) if (r.config) { assert.ok(['recheck', 'fatal-exclude'].includes(r.config.mode), r.id); if (r.config.item && r.config.item.textRe) new RegExp(r.config.item.textRe) }
+})
+
 const BAD_QUOTE = '离火生巽木，用生体，主有进益之喜（#9）。'
 function judgeMock(messages, meta) {
   const p = messages[0].content
