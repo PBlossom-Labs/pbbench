@@ -1101,6 +1101,66 @@ async function main() {
       assert.throws(() => E.cmdImportPaste({ run: runS }), /两种答题条件/)
       fs.rmSync(dS, { recursive: true, force: true })
     })
+    check('口令核删（--passphrase-file，假口令）：每段对话开头的口令行删掉、记读完是／否；正文一字不动；记录、切分、评委提示词里都没有口令；不给口令文件、卷面又要口令时停下', () => {
+      const FAKE = '假令 zq73k9x1', run1 = 'selftest-pass', run0 = 'selftest-pass-base'
+      const mk = (run, withPass) => {
+        const d = path.join(RUNS, run); fs.rmSync(d, { recursive: true, force: true })
+        E.cmdMakePaste({ run, perPaper: 5, paperChat: 'new' })
+        const lite = path.join(d, 'paste-lite'); fs.mkdirSync(path.join(lite, 'answers'), { recursive: true })
+        for (const n of ['PBB-paper-1.md', 'PBB-paper-2.md']) fs.writeFileSync(path.join(lite, n), `读完了的话，答卷最开头单独写一行：规则${FAKE}\n\n` + fs.readFileSync(path.join(d, 'paste', n), 'utf8'))
+        const conv = (k, head) => [head, ...['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08', 'S09', 'S10'].slice((k - 1) * 5, k * 5).flatMap((id) => [`【${id}】`, tpl(id)]), '【全部答完】']
+        const L = ['你说：', fs.readFileSync(path.join(lite, 'PBB-paper-1.md'), 'utf8'), '模型说：']
+          .concat(conv(1, withPass ? `**规则${FAKE}**` : null).filter((x) => x !== null), ['你说：', '第 2 份'], conv(2, '好的，开始作答。'))
+        fs.writeFileSync(path.join(lite, 'answers', 'X.md'), L.join('\n'))
+        fs.writeFileSync(path.join(lite, 'answers', 'conditions.json'), JSON.stringify({ X: { skill: 'lite-0＠测试' } }))
+        return d
+      }
+      const pf = path.join(RUNS, 'selftest-pass.txt'); fs.writeFileSync(pf, FAKE + '\n' + 'a'.repeat(64) + '  某文件\n')
+      const d1 = mk(run1, true), d0 = mk(run0, false)
+      assert.throws(() => E.cmdImportPaste({ run: run1, pasteDir: 'paste-lite' }), /passphrase-file/)
+      const r1 = E.cmdImportPaste({ run: run1, pasteDir: 'paste-lite', passphraseFile: pf, date: '2026-12-14' })
+      E.cmdImportPaste({ run: run0, pasteDir: 'paste-lite', passphraseFile: pf, date: '2026-12-14' })
+      // 记录：第 1 份写了（在开头），第 2 份没写；每题记录带所属卷和是／否；条件里有 skill
+      assert.deepStrictEqual(r1.passphrase, { X: { 1: '是', 2: '否' } })
+      const rec = (d, id) => JSON.parse(fs.readFileSync(path.join(d, 'answers', 'X', `${id}__r1.json`), 'utf8'))
+      assert.deepStrictEqual(rec(d1, 'S01').passphrase, { paper: 1, read: true, where: '开头' })
+      assert.deepStrictEqual(rec(d1, 'S07').passphrase, { paper: 2, read: false, where: null })
+      assert(rec(d1, 'S01').condition.skill === 'lite-0＠测试' && rec(d1, 'S01').imported === 'paste-lite/answers/X.md')
+      // 删行：除了口令那一行，和没写口令的同一份答卷导出来逐字相同
+      for (const id of ['S01', 'S02', 'S05', 'S07', 'S09']) {
+        assert.strictEqual(rec(d1, id).text, rec(d0, id).text, id)
+        assert.strictEqual(fs.readFileSync(path.join(d1, 'paste-lite', 'split', 'X', `${id}-X-r1.md`), 'utf8'), fs.readFileSync(path.join(d0, 'paste-lite', 'split', 'X', `${id}-X-r1.md`), 'utf8'), id)
+      }
+      // 不泄漏：run 里除了原始答卷和卷面，任何文件（记录、切分、meta）都没有口令；评委提示词也没有
+      const bad = []
+      const walk = (p) => { for (const x of fs.readdirSync(p)) { const q = path.join(p, x); if (fs.statSync(q).isDirectory()) walk(q); else if (!/paste-lite[\\/](answers[\\/]X\.md|PBB-paper)/.test(q) && /zq73k9x1/.test(fs.readFileSync(q, 'utf8'))) bad.push(path.relative(d1, q)) } }
+      walk(d1); assert.deepStrictEqual(bad, [])
+      const rctx = E.rubricContext(), all = ['S01', 'S07'].map((id) => rec(d1, id))
+      for (const a of all) assert(!/zq73k9x1/.test(E.batchPrompt({ id: a.id, answers: [a] }, rctx).prompt), a.id)
+      // 夹在正文里的口令（卷面那句要求被贴回来）只换掉口令、不算写了
+      const st = E.stripPassphrase(`前言 规则${FAKE} 之后\n【S01】\n正文`, FAKE, () => 1)
+      assert(st.found.length === 0 && st.scrubbed.join() === '1' && /〔口令已删〕/.test(st.text) && !/zq73k9x1/.test(st.text))
+      for (const d of [d1, d0]) fs.rmSync(d, { recursive: true, force: true })
+      fs.rmSync(pf, { force: true })
+    })
+    check('卷版本核对：卷子各处版本互相对不上、或和考题文件版本对不上，报错；考题文件没写版本（如 DEV-SET.md）或卷子没写，照导并记说明', () => {
+      const tmp = path.join(RUNS, 'selftest-ver'); fs.mkdirSync(tmp, { recursive: true })
+      const ex3 = path.join(tmp, 'EXAM-v0.3-questions.md'); fs.writeFileSync(ex3, '# 梅花评测 v0.3 考卷 · 考题文件\n')
+      const dev = path.join(tmp, 'DEV-SET.md'); fs.writeFileSync(dev, '# 梅花易数读盘规范评测 · 公开开发集（粗稿，配 STANDARD D3）\n')
+      assert.strictEqual(E.examFileVersion(ex3), 'v0.3'); assert.strictEqual(E.examFileVersion(dev), null)
+      const P = (v) => [{ name: 'paste/PBB-paper-1.md', text: `# PBlossom Bench 梅花分项 ${v} · 整卷` }]
+      assert.strictEqual(E.paperVersionCheck({ manifestVersion: 'v0.3', papers: P('v0.3'), examFile: ex3, needExam: true }).paper, 'v0.3')
+      E.paperVersionCheck({ manifestVersion: 'v0.3', papers: P('v0.3'), examFile: path.join(tmp, 'EXAM-v0.4.md'), needExam: true }) // 考题文件不存在：不核对，不报错
+      E.paperVersionCheck({ manifestVersion: 'v0.3', papers: P('v0.3'), examFile: dev, needExam: true })
+      fs.writeFileSync(path.join(tmp, 'EXAM-v0.4.md'), '# 梅花评测 v0.4 考卷\n')
+      assert.throws(() => E.paperVersionCheck({ manifestVersion: 'v0.3', papers: P('v0.3'), examFile: path.join(tmp, 'EXAM-v0.4.md'), needExam: true }), /卷版本对不上.*v0\.4/)
+      assert.throws(() => E.paperVersionCheck({ manifestVersion: 'v0.3', papers: P('v0.2.1'), examFile: ex3, needExam: true }), /卷版本对不上/)
+      assert.throws(() => E.paperVersionCheck({ manifestVersion: 'v0.3', answers: [{ name: 'X.md', text: '梅花分项 v0.2.1' }], examFile: ex3, needExam: true }), /答卷 X\.md/)
+      const v021 = E.paperVersionCheck({ manifestVersion: 'v0.2.1', papers: P('v0.2.1'), examFile: dev, needExam: true })
+      assert(v021.exam === null && /没核对/.test(v021.notes[0]), 'v0.2.1 的 run（考题文件 DEV-SET.md 不写版本）照旧能导')
+      assert(/卷子没写版本/.test(E.paperVersionCheck({ examFile: ex3, needExam: true }).notes[0]))
+      fs.rmSync(tmp, { recursive: true, force: true })
+    })
     check('粘贴痕迹：读盘声明 JSON 截断的认不出；声明前后多出的说明文字不进声明', () => {
       const cut = PASTE.recoverAnswer('【断语】\n能成。\n\n【卡片】\n能成。\n\n【读盘声明】\n```json\n{"pan": {"ben": {"name": "风火')
       assert(!cut.ok && /截断/.test(cut.problems[0]))

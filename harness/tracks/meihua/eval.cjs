@@ -30,6 +30,8 @@
 //   --judge-name NAME     评委名（judge 用，结果存 judge/rubric/<评委名>/；不给就用 --model）
 //   --pb 路径             用 PB 源码实算盘（等于设 PBB_PB_REPO）；不给就读 practice-boards.json
 //   --date YYYY-MM-DD --app 名字   import-paste 用：答题日期（默认今天）、分题版用的 App 名
+//   --paste-dir paste-lite        import-paste 用：卷子和答卷在 run 下哪个目录（默认 paste；没有 manifest.json 就用 paste/ 的）
+//   --passphrase-file <路径>      import-paste 用：答卷开头的口令行删掉再导入，每份卷记“读完”是／否（口令不打印、不进任何记录）
 //   --level 半盘 --per-paper N    make-paste 用：所有题统一按这个盘面档位出；整卷每 N 题拆一份（PBB-paper-1.md、-2…）
 //   --search on|off --thinking on|off   ask 用：记进答题条件（联网、深度思考开关）；网页版的写在 paste/answers/conditions.json
 //   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 20 题：一份卷一次发送答完，截断了才发“继续”）
@@ -2110,11 +2112,11 @@ const ONOFF = (v, name) => { if (v === undefined || v === null || v === true) re
 function condInfo(o, extra = {}) { return Object.assign({ search: ONOFF(o.search, 'search'), thinking: ONOFF(o.thinking, 'thinking') }, extra) }
 // conditions.json 里的开关：on/off 照常认；写了别的说法（“默认”“medium”“自动（…）”）原样记下，报告里显示成“联网：…”
 const ONOFF_TEXT = (v, name) => { try { return ONOFF(v, name) } catch (e) { return `：${String(v).trim()}` } }
-function condInfoText(c, extra = {}) { return Object.assign({ search: ONOFF_TEXT(c.search, 'search'), thinking: ONOFF_TEXT(c.thinking, 'thinking') }, extra) }
+function condInfoText(c, extra = {}) { return Object.assign({ search: ONOFF_TEXT(c.search, 'search'), thinking: ONOFF_TEXT(c.thinking, 'thinking') }, c.skill ? { skill: String(c.skill) } : {}, extra) }
 function condText(a) {
   const c = a.condition || {}
   const ch = /整卷文件|分题/.test(answerCondition(a)) ? `网页版${/分题/.test(answerCondition(a)) ? '分题' : '整卷'}` : answerCondition(a)
-  const parts = [ch, c.app ? `App ${c.app}` : null, c.search ? `联网${c.search}` : '联网未记', c.thinking ? `深度思考${c.thinking}` : '深度思考未记', a.answeredOn || (a.time ? a.time.slice(0, 10) : null)]
+  const parts = [ch, c.app ? `App ${c.app}` : null, c.skill ? `技能 ${c.skill}` : null, c.search ? `联网${c.search}` : '联网未记', c.thinking ? `深度思考${c.thinking}` : '深度思考未记', a.answeredOn || (a.time ? a.time.slice(0, 10) : null)]
   return parts.filter(Boolean).join('，')
 }
 let SYS_COND = null, SYS_REPS = null
@@ -2218,6 +2220,77 @@ function cmdMakePaste(o) {
 const MARK_OK = /^[\s#>*_]*【\s*([ABCPQS]\d\d)\s*(?:[-－—–]\s*(2))?\s*】(?:\*\*|__)?[ \t]*(.*)$/
 const MARK_LIKE = /^[\s#>*_]*(?:[【\[［(（]\s*[ABCPQS]\s*\d|[ABCPQS]\d\d\s*(?:[-－—–]\s*2)?\s*[】\]］)）])/
 const USER_LINE = /^\s*(?:继续|请继续|继续。|继续吧|go on|continue)\s*$/i
+// ── 卷版本核对（import-paste 用，v0.3 起报错，不再只警告） ──
+// 考题文件的版本：PBB_DEVSET 指向的文件第一行非空行（如“# 梅花评测 v0.3 考卷”）里的 vX.Y，没有再看文件名；
+// DEV-SET.md 两处都不写版本，返回 null＝不核对（v0.2.1 的 run 就是这样，照旧能导）。
+const VER_TOKEN = /(?:^|[^\w.])(v\d+(?:\.\d+)+)(?![\w.])/
+function examFileVersion(file) {
+  if (!file || !fs.existsSync(file)) return null
+  const head = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.trim()) || ''
+  const m = VER_TOKEN.exec(head) || VER_TOKEN.exec(path.basename(file))
+  return m ? m[1] : null
+}
+// 卷子这边写的版本：manifest.version、卷面文件卷首“梅花分项 vX”、答卷文件里出现的“梅花分项 vX”（贴了卷面的整段对话会带上）。
+// 任何两处写了且不同 → 报错；考题文件写了版本、卷子也写了、两者不同 → 报错；有一边没写 → 照导，记一条说明。
+const PAPER_VER_RE = /梅花分项\s*(v\d+(?:\.\d+)+)/g
+function paperVersionCheck({ manifestVersion, papers = [], answers = [], examFile, needExam }) {
+  const seen = []
+  if (manifestVersion) seen.push({ v: String(manifestVersion), where: 'manifest.json' })
+  for (const p of papers) for (const m of String(p.text).matchAll(PAPER_VER_RE)) seen.push({ v: m[1], where: `卷面 ${p.name}` })
+  for (const a of answers) for (const m of String(a.text).matchAll(PAPER_VER_RE)) seen.push({ v: m[1], where: `答卷 ${a.name}` })
+  const vs = Array.from(new Set(seen.map((x) => x.v)))
+  const list = () => seen.map((x) => `${x.where}＝${x.v}`).filter((x, i, a) => a.indexOf(x) === i).join('，')
+  if (vs.length > 1) throw new Error(`卷版本对不上：${list()}。同一个 run 只能导同一版卷的答卷`)
+  const paper = vs[0] || null, exam = needExam ? examFileVersion(examFile) : null
+  if (paper && exam && paper !== exam) throw new Error(`卷版本对不上：卷子是 ${paper}（${list()}），PBB_DEVSET 指向的考题文件 ${path.basename(examFile)} 是 ${exam}。请把 PBB_DEVSET 指向出这份卷时的考题文件`)
+  const notes = []
+  if (!needExam) notes.push(`卷版本：${paper || '卷子没写'}（练习题，不对考题文件）`)
+  else if (paper && exam) notes.push(`卷版本：${paper}，和考题文件 ${path.basename(examFile)} 一致`)
+  else notes.push(`卷版本没核对：${paper ? `卷子是 ${paper}` : '卷子没写版本'}，${exam ? `考题文件是 ${exam}` : `考题文件 ${examFile ? path.basename(examFile) : '—'} 没写版本`}；照旧导入`)
+  return { paper, exam, notes }
+}
+
+// ── 口令核删（v0.3 条件 B：精简技能末尾要模型在答卷开头单独写一行口令） ──
+// 口令文件第一行非空行是口令；其余行（文件哈希等）不用。口令原文只在内存里，不打印、不写进任何记录。
+function readPassphrase(file) {
+  if (!fs.existsSync(file)) throw new Error(`口令文件不存在：${file}`)
+  const line = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((x) => x.trim()).find((x) => x && !/^[0-9a-f]{64}\s/.test(x))
+  if (!line || Array.from(line.replace(/\s/g, '')).length < 6) throw new Error('口令文件第一行太短或是空的')
+  return line
+}
+// 在整段对话里找口令：单独一行（允许加粗、引号、前面带“规则”“口令：”这类字）的算“写了”，整行删掉；
+// 夹在别的文字里的（常见：用户贴进去的卷面那句要求）只把口令本身换成〔口令已删〕，不算“写了”。
+// 归属：口令行之后第一个题号标记属于第几份卷，就算第几份；之前已出现过同一份卷的题号，记“不在开头”。
+function stripPassphrase(raw, phrase, paperOfId) {
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const loose = (x) => new RegExp(Array.from(x.replace(/\s/g, '')).map(esc).join('[\\s\u3000*_`]*'), 'g')
+  const parts = [phrase].concat(phrase.split(/\s+/).filter((t) => t.length >= 6 && t !== phrase))  // 只写了后半段编号也认
+  const res = parts.map(loose)
+  const has = (l) => res.some((r) => { r.lastIndex = 0; return r.test(l) })
+  const lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n')
+  const markAt = lines.map((l) => { const m = MARK_OK.exec(l); return m ? m[1] : null })
+  const out = [], found = [], scrubbed = []
+  lines.forEach((l, i) => {
+    if (!has(l)) { out.push(l); return }
+    let rest = l
+    for (const r of res) rest = rest.replace(r, '')
+    rest = rest.replace(/[\s\u3000*_`>#"'“”‘’「」『』（）()［］\[\]【】:：。.,，、!！-]|规则|口令/g, '')
+    if (rest.length) {
+      let t = l
+      for (const r of res) t = t.replace(r, '〔口令已删〕')
+      out.push(t); scrubbed.push(i + 1); return
+    }
+    let next = null, prev = null
+    for (let j = i + 1; j < lines.length && !next; j++) if (markAt[j]) next = markAt[j]
+    for (let j = i - 1; j >= 0 && !prev; j--) if (markAt[j]) prev = markAt[j]
+    const paper = next ? paperOfId(next) : null
+    found.push({ line: i + 1, paper, atStart: paper !== null && (!prev || paperOfId(prev) !== paper) })
+  })
+  const text = out.join('\n')
+  if (has(text)) throw new Error('口令删完还在答卷里（程序问题），停止导入')
+  return { text, found, scrubbed }
+}
+
 function splitTranscript(raw, ids) {
   const lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n')
   const segs = [], damaged = [], unknown = [], dropped = []
@@ -2248,9 +2321,15 @@ function splitTranscript(raw, ids) {
 
 function cmdImportPaste(o) {
   const dir = runDir(o)
-  const base = path.join(dir, 'paste', 'answers')
+  // --paste-dir：卷子和答卷放在 run 下的哪个目录，默认 paste；v0.3 条件 B 是 paste-lite（同一份卷前面贴了精简技能）
+  const pasteName = o.pasteDir && o.pasteDir !== true ? String(o.pasteDir) : 'paste'
+  if (!/^paste[\w-]*$/.test(pasteName)) throw new Error(`--paste-dir 只认 run 下以 paste 开头的目录名，如 paste-lite；收到 ${pasteName}`)
+  const pdir = path.join(dir, pasteName)
+  const base = path.join(pdir, 'answers')
   if (!fs.existsSync(base)) throw new Error(`${base} 不存在：先 make-paste，再把回答放进去`)
-  const man = readJson(path.join(dir, 'paste', 'manifest.json'), null)
+  const preNotes = []
+  let man = readJson(path.join(pdir, 'manifest.json'), null)
+  if (!man && pasteName !== 'paste') { man = readJson(path.join(dir, 'paste', 'manifest.json'), null); if (man) preNotes.push(`${pasteName} 没有 manifest.json，用 paste/manifest.json（同一份卷的题号和格式）`) }
   const qs = allQuestions()
   if (man && man.level) for (const id of man.ids) if (qs.has(id)) qs.set(id, Object.assign({}, qs.get(id), { level: man.level }))  // make-paste --level 出的卷，按出卷时的档位记
   const ids = man ? man.ids : Array.from(qs.keys()).filter((k) => /^S\d\d$/.test(k))
@@ -2258,13 +2337,27 @@ function cmdImportPaste(o) {
   const lost = ids.filter((id) => !qs.has(id))
   if (lost.length) throw new Error(`卷子的 ${lost.length} 个题号在题集里取不到（${lost.slice(0, 5).join('、')}${lost.length > 5 ? '…' : ''}）${lost.some((id) => /^[ABPQ]\d\d$/.test(id)) ? '：考试题要设 PBB_DEVSET 指向 DEV-SET.md' : ''}`)
   const date = o.date && o.date !== true ? String(o.date) : new Date().toISOString().slice(0, 10)
+  // 卷面文件：先找本目录，没有再找 paste/
+  const paperNames = man && man.paper ? [].concat(man.paper) : [PAPER_FILE]
+  const papers = paperNames.map((n) => [path.join(pdir, n), path.join(dir, 'paste', n)].find((p) => fs.existsSync(p))).filter(Boolean).map((p) => ({ name: path.relative(dir, p), text: fs.readFileSync(p, 'utf8') }))
+  const answerFiles = fs.readdirSync(base).filter((x) => /\.md$/.test(x)).map((x) => ({ name: x, text: fs.readFileSync(path.join(base, x), 'utf8') }))
+  // 卷版本核对：对不上直接报错退出（v0.3 起）
+  const ver = paperVersionCheck({ manifestVersion: man && man.version, papers: papers.filter((p) => path.dirname(p.name) === pasteName), answers: answerFiles, examFile: FILES.DEVSET, needExam: ids.some((id) => !/^S\d\d$/.test(id)) })
+  preNotes.push(...ver.notes)
+  // 口令核删：--passphrase-file 给了才做；卷面要求写口令却没给，停下，免得口令进评委材料
+  const phrase = o.passphraseFile && o.passphraseFile !== true ? readPassphrase(path.resolve(String(o.passphraseFile))) : null
+  if (!phrase && papers.some((p) => /答卷最开头单独写一行/.test(p.text))) throw new Error('卷面要求模型在答卷开头写口令：导入要加 --passphrase-file <口令文件>，先把口令行删掉再交评委')
+  const nPapers = Math.max(1, paperNames.length), perPaper = (man && man.perPaper) || Math.ceil(ids.length / nPapers)
+  const paperOfId = (id) => (ids.indexOf(id) < 0 ? null : Math.floor(ids.indexOf(id) / perPaper) + 1)
+  const passLog = {}
   const prompt = require('./lib/prompt.cjs')
   const old = listAnswers(dir)
-  const report = { imported: [], unrecognized: [], missing: [], damaged: [], repeats: [], notes: [] }
+  const report = { imported: [], unrecognized: [], missing: [], damaged: [], repeats: [], notes: preNotes, passphrase: {} }
   const format = (man && man.format) || 'full', short = format === 'web-short'
   const skillFile = FORMATS[format].skill()
   const condOf = (c) => (short ? `${c}（web-short）` : c)
   // 每个代号的答题条件写在 paste/answers/conditions.json：{"A": {"app": "某 App", "search": "off", "thinking": "on"}}；没写的记“未记”
+  // 也可写 skill：带了哪版技能，如 "lite-1＠78437d21"，报告里和 App 一起显示
   const condFile = readJson(path.join(base, 'conditions.json'), {})
   const condFor = (code) => { const c = condFile[code] || {}; return condInfoText(c, { app: c.app || (o.app && o.app !== true ? String(o.app) : null) }) }
   const writeRec = (q, code, repeat, t1, t2, cond, src, extra = {}) => {
@@ -2294,11 +2387,25 @@ function cmdImportPaste(o) {
       if (!m) { report.notes.push(`跳过 ${ent}：整卷导出的文件名只认代号字母，如 A.md、A-r2.md`); continue }
       const code = m[1], repeat = m[2] ? +m[2] : 1
       conds.add(condOf(COND.paper))
-      const sp = splitTranscript(fs.readFileSync(p, 'utf8'), ids)
+      let raw = fs.readFileSync(p, 'utf8'), pass = null
+      if (phrase) {
+        const st = stripPassphrase(raw, phrase, paperOfId)
+        raw = st.text
+        pass = {}
+        for (let k = 1; k <= nPapers; k++) {
+          const hits = st.found.filter((x) => x.paper === k)
+          pass[k] = { read: hits.length > 0, where: hits.length ? (hits.some((x) => x.atStart) ? '开头' : '不在开头') : null, lines: hits.map((x) => x.line) }
+        }
+        const stray = st.found.filter((x) => x.paper === null)
+        if (stray.length) report.notes.push(`${ent}：第 ${stray.map((x) => x.line).join('、')} 行的口令后面没有题号，归不到哪份卷，已删`)
+        if (st.scrubbed.length) report.notes.push(`${ent}：第 ${st.scrubbed.join('、')} 行夹着口令（不是单独一行，不算写了），只把口令换成〔口令已删〕`)
+        report.passphrase[`${code}${repeat > 1 ? `-r${repeat}` : ''}`] = Object.fromEntries(Object.entries(pass).map(([k, v]) => [k, v.read ? (v.where === '开头' ? '是' : '是（不在开头）') : '否']))
+      }
+      const sp = splitTranscript(raw, ids)
       for (const x of sp.damaged) report.damaged.push(`${ent} ${x}`)
       for (const x of sp.unknown) report.damaged.push(`${ent} ${x}`)
       for (const x of sp.repeats) report.repeats.push(`${ent}：${x}`)
-      const splitDir = path.join(dir, 'paste', 'split', code)
+      const splitDir = path.join(pdir, 'split', code)
       fs.mkdirSync(splitDir, { recursive: true })
       for (const id of ids) {
         const q = qs.get(id), s1 = sp.byKey.get(id), s2 = sp.byKey.get(`${id}-2`)
@@ -2306,7 +2413,7 @@ function cmdImportPaste(o) {
         if (q.turn2 && !s2) report.missing.push(`${ent}：缺【${id}-2】`)
         const t1 = s1.lines.join('\n').trim(), t2 = s2 ? s2.lines.join('\n').trim() : undefined
         fs.writeFileSync(path.join(splitDir, `${id}-${code}-r${repeat}.md`), t2 === undefined ? t1 + '\n' : `${t1}\n\n## 第二轮\n\n${t2}\n`)
-        writeRec(q, code, repeat, t1, t2, COND.paper, `paste/answers/${ent}`, { code, transcriptLine: s1.line })
+        writeRec(q, code, repeat, t1, t2, COND.paper, `${pasteName}/answers/${ent}`, Object.assign({ code, transcriptLine: s1.line }, pass ? { passphrase: { paper: paperOfId(id), read: pass[paperOfId(id)].read, where: pass[paperOfId(id)].where } } : {}))
       }
       for (const k of sp.byKey.keys()) if (/-2$/.test(k) && !qs.get(k.slice(0, 3)).turn2) report.damaged.push(`${ent}：【${k}】但 ${k.slice(0, 3)} 不是两轮题`)
     } else {
@@ -2316,10 +2423,12 @@ function cmdImportPaste(o) {
         const [, id, rep] = /^([ABCPQS]\d\d)-r(\d+)\.md$/.exec(f)
         const q = qs.get(id)
         if (!q) { report.damaged.push(`${ent}/${f}：题集里没有 ${id}`); continue }
-        const raw = fs.readFileSync(path.join(p, f), 'utf8')
+        let raw = fs.readFileSync(path.join(p, f), 'utf8'), passX = {}
+        // 分题：每题一个对话，口令在这题回答的开头（这里不看题号归属）
+        if (phrase) { const st = stripPassphrase(raw, phrase, () => null); raw = st.text; passX = { passphrase: { paper: null, read: st.found.length > 0, where: st.found.length ? '开头' : null } }; report.passphrase[`${ent} ${id}#${rep}`] = st.found.length ? '是' : '否' }
         const f2 = path.join(p, f.replace(/\.md$/, '.turn2.md'))
         const sp = fs.existsSync(f2) ? { t1: raw, t2: fs.readFileSync(f2, 'utf8') } : PASTE.splitPasteTurns(raw)
-        writeRec(q, ent, +rep, sp.t1, sp.t2, COND.single, `paste/answers/${ent}/${f}`, { app: o.app && o.app !== true ? String(o.app) : null })
+        writeRec(q, ent, +rep, sp.t1, sp.t2, COND.single, `${pasteName}/answers/${ent}/${f}`, Object.assign({ app: o.app && o.app !== true ? String(o.app) : null }, passX))
       }
     }
   }
@@ -2329,8 +2438,10 @@ function cmdImportPaste(o) {
   const sameBoard = short && old.every((a) => answerFormat(a) === 'web-short' && !['演示', '导入批次'].includes(answerCondition(a)))  // web-short 下网页版和 API 可同榜
   if (cond && prevConds.size && !sameBoard && !(prevConds.size === 1 && prevConds.has(cond))) throw new Error(`这个 run 里已有“${Array.from(prevConds).join('、')}”条件的答卷，不能再导入“${cond}”`)
   logMeta(dir, { cmd: 'import-paste', answerCondition: cond || null, codes: Array.from(new Set(report.imported.map((x) => x.split(' ')[0]))), date, app: o.app && o.app !== true ? String(o.app) : null,
-    imported: report.imported.length, unrecognized: report.unrecognized, missing: report.missing, damaged: report.damaged, repeats: report.repeats })
-  const L = [`import-paste（${cond || '—'}）：导入 ${report.imported.length} 份`]
+    imported: report.imported.length, unrecognized: report.unrecognized, missing: report.missing, damaged: report.damaged, repeats: report.repeats,
+    pasteDir: pasteName, paperVersion: ver.paper, examVersion: ver.exam, passphrase: phrase ? report.passphrase : null })
+  const L = [`import-paste（${pasteName}，${cond || '—'}）：导入 ${report.imported.length} 份`]
+  if (phrase) L.push('口令核对（读完＝答卷开头写了口令；口令行已删）：', ...Object.entries(report.passphrase).map(([k, v]) => `  - ${k}：${typeof v === 'string' ? v : Object.entries(v).map(([n, r]) => `第 ${n} 份${r}`).join('，')}`))
   for (const [k, t] of [['missing', '缺题'], ['damaged', '标记损坏或题号不对'], ['repeats', '重复作答（取最后一次）'], ['unrecognized', '认不出、没导入（请人看原文）'], ['notes', '说明']]) if (report[k].length) L.push(`${t}：`, ...report[k].map((x) => `  - ${x}`))
   console.log(L.join('\n'))
   return report
@@ -2423,4 +2534,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
