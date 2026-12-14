@@ -59,7 +59,7 @@ const { sha12, readJson, writeJson, readTree, pct, pctf, countBy, makeMetaLogger
 const DOCS = PATHS.trackDir('meihua')
 // 练习题集文件名：PBB_PRACTICE 指定，否则按 practice.md、PRACTICE.md、PILOT-S.md 的顺序找
 const practiceFile = () => process.env.PBB_PRACTICE ? path.resolve(process.env.PBB_PRACTICE) : (['practice.md', 'PRACTICE.md', 'PILOT-S.md'].map((f) => path.join(DOCS, f)).find((f) => fs.existsSync(f)) || path.join(DOCS, 'practice.md'))
-const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), SKILL_WEB: path.join(DOCS, 'SKILL-web.md'), DEVSET: process.env.PBB_DEVSET ? path.resolve(process.env.PBB_DEVSET) : path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
+const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), SKILL_WEB: process.env.PBB_SKILL_WEB ? path.resolve(process.env.PBB_SKILL_WEB) : path.join(DOCS, 'SKILL-web.md'), DEVSET: process.env.PBB_DEVSET ? path.resolve(process.env.PBB_DEVSET) : path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
 // 考试题评分点（不公开，和 DEV-SET 放一起）：PBB_EXAM_RUBRIC 指定，不给就找 DEV-SET 同目录的 EXAM-v0.1.md
 FILES.EXAM_RUBRIC = process.env.PBB_EXAM_RUBRIC ? path.resolve(process.env.PBB_EXAM_RUBRIC) : path.join(path.dirname(FILES.DEVSET), 'EXAM-v0.1.md')
 
@@ -1999,12 +1999,12 @@ const FORMATS = {
   full: { skill: () => FILES.SKILL, perReply: PER_REPLY, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【卡片】、【读盘声明】三段，读盘声明照样放在 json 代码块里。' },
   'web-short': { skill: () => FILES.SKILL_WEB, perReply: 20, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【读盘声明】两段，读盘声明只写一行。' },
 }
-function paperText(qs, part, { format = 'full', perReply } = {}) {
+function paperText(qs, part, { format = 'full', perReply, version = PBB_VERSION } = {}) {
   const F = FORMATS[format], PER_REPLY = perReply || F.perReply
   const skill = fs.readFileSync(F.skill(), 'utf8')
   const prompt = require('./lib/prompt.cjs')
   const note = qs.map((q) => prompt.userMessage(q, pb.solve(q)).split('\n')[0]).find((l) => /^盘面档位/.test(l)) || ''
-  const L = [`# PBlossom Bench 梅花分项 ${PBB_VERSION} · 整卷${part ? `（第 ${part.n} 份，共 ${part.of} 份）` : ''}`, '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
+  const L = [`# PBlossom Bench 梅花分项 ${version} · 整卷${part ? `（第 ${part.n} 份，共 ${part.of} 份）` : ''}`, '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
   for (const q of qs) {
     const um = prompt.userMessage(q, pb.solve(q))
     const body = note && um.startsWith(note + '\n') ? um.slice(note.length + 1) : um
@@ -2036,9 +2036,15 @@ function runVersionWarning(run) {
   const m = /(?:^|[^\w.])(v\d+(?:\.\d+)+)(?![\w.])/.exec(String(run || ''))
   return m && m[1] !== PBB_VERSION ? `警告：run 名“${run}”里的版本号 ${m[1]} 和当前评测版本 ${PBB_VERSION} 不一致，卷子标题会写 ${PBB_VERSION}；要改就换个 run 名` : null
 }
+// make-paste 的几个出卷选项（v0.3 起）：
+//   --skill-web <路径>    web-short 用的答题规则换成这个文件（也可用环境变量 PBB_SKILL_WEB）
+//   --paper-version v0.3  卷首和 manifest 写这个版本号（不给就是评测程序版本 PBB_VERSION）
+//   --paper-chat new      拆成几份卷时每份新开一个对话发（不给就是 v0.2.1 的同一个对话依次发）
 function cmdMakePaste(o) {
   const dir = runDir(o)
-  const vw = runVersionWarning(o.run)
+  if (o.skillWeb) FILES.SKILL_WEB = path.resolve(String(o.skillWeb))
+  const paperVersion = o.paperVersion ? String(o.paperVersion) : PBB_VERSION
+  const vw = o.paperVersion ? null : runVersionWarning(o.run)
   if (vw) console.warn(vw)
   const format = o.format || 'full'
   if (!FORMATS[format]) throw new Error(`--format 只能是 ${Object.keys(FORMATS).join('、')}，收到 ${o.format}`)
@@ -2060,7 +2066,8 @@ function cmdMakePaste(o) {
   fs.mkdirSync(path.join(out, 'single'), { recursive: true }); fs.mkdirSync(path.join(out, 'answers'), { recursive: true })
   const parts = per && qs.length > per ? Array.from({ length: Math.ceil(qs.length / per) }, (_, i) => qs.slice(i * per, (i + 1) * per)) : [qs]
   const paperFiles = parts.length > 1 ? parts.map((_, i) => PAPER_FILE.replace(/\.md$/, `-${i + 1}.md`)) : [PAPER_FILE]
-  parts.forEach((pq, i) => fs.writeFileSync(path.join(out, paperFiles[i]), paperText(pq, parts.length > 1 ? { n: i + 1, of: parts.length } : null, { format, perReply })))
+  parts.forEach((pq, i) => fs.writeFileSync(path.join(out, paperFiles[i]), paperText(pq, parts.length > 1 ? { n: i + 1, of: parts.length } : null, { format, perReply, version: paperVersion })))
+  const newChat = String(o.paperChat || '') === 'new'
   if (qs.some((q) => q.turn2)) fs.writeFileSync(path.join(out, TURN2_FILE), turn2Text(qs))
   const files = []
   for (const q of qs) {
@@ -2070,22 +2077,22 @@ function cmdMakePaste(o) {
   }
   fs.writeFileSync(path.join(out, 'README.md'), [
     '# 手动答题', '',
-    `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。${parts.length} 份都在同一个对话里依次发（v0.2.1 起，不每份新开对话）：照下面 1–2 步答完第 1 份，再在同一个对话里发下一份；整段对话复制下来存进 \`answers/A.md\`。`, ''] : []), `1. ${parts.length > 1 ? '新开一个对话，把 \`PBB-paper-1.md\`' : `新开一个对话，把 \`${PAPER_FILE}\``} 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
+    `## 整卷（推荐）`, '', ...(parts.length > 1 ? [newChat ? `卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。**每份卷新开一个对话发**（${paperVersion} 起）：照下面 1–2 步答完第 1 份，再新开一个对话发第 2 份，依此类推；${parts.length} 段对话按第 1、2、3… 份的顺序复制下来，接在一起存进同一个 \`answers/<代号>.md\`。` : `卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。${parts.length} 份都在同一个对话里依次发（v0.2.1 起，不每份新开对话）：照下面 1–2 步答完第 1 份，再在同一个对话里发下一份；整段对话复制下来存进 \`answers/A.md\`。`, ''] : []), `1. ${parts.length > 1 ? '新开一个对话，把 \`PBB-paper-1.md\`' : `新开一个对话，把 \`${PAPER_FILE}\``} 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
     (per || qs.length) <= perReply ? '2. 模型一条回复答完整份卷；回复被截断、没写【全部答完】时，发一句“继续”让它从断掉的那题接着答。' : `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
-    '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
+    newChat && parts.length > 1 ? `4. 把 ${parts.length} 段对话复制下来，按卷的顺序接在一起存成 \`answers/<代号>.md\`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 \`<代号>-r2.md\`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。` : '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
     '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
-    `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`。`, '',
+    `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`${process.env.PBB_DEVSET ? `（环境变量 PBB_DEVSET 要指向出卷时的考题文件 \`${path.basename(FILES.DEVSET)}\`）` : ''}。`, '',
     '## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
     '两种方式是不同的答题条件，不要放进同一个 run。', ''].join('\n'))
-  writeJson(path.join(out, 'manifest.json'), { version: PBB_VERSION, ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply, format, answerCondition: format === 'web-short' ? `${COND.paper}（web-short）` : COND.paper, skill: path.basename(skillFile), skillSha12: sha12(skillFile), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
+  writeJson(path.join(out, 'manifest.json'), { version: paperVersion, harnessVersion: PBB_VERSION, paperChat: newChat ? 'new' : 'same', skillPath: skillFile, ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply, format, answerCondition: format === 'web-short' ? `${COND.paper}（web-short）` : COND.paper, skill: path.basename(skillFile), skillSha12: sha12(skillFile), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
   logMeta(dir, { cmd: 'make-paste', ids: qs.map((q) => q.id) })
   console.log(`make-paste：${qs.length} 题 → ${out}`)
   return { out, ids: qs.map((q) => q.id) }
 }
 
 // 整段对话按【Sxx】【Sxx-2】切开。标记要在行首（可带 #、>、加粗）；像标记又不合格式的、题集里没有的题号都列出来，不猜
-const MARK_OK = /^[\s#>*_]*【\s*([ABPQS]\d\d)\s*(?:[-－—–]\s*(2))?\s*】(?:\*\*|__)?[ \t]*(.*)$/
-const MARK_LIKE = /^[\s#>*_]*(?:[【\[［(（]\s*[ABPQS]\s*\d|[ABPQS]\d\d\s*(?:[-－—–]\s*2)?\s*[】\]］)）])/
+const MARK_OK = /^[\s#>*_]*【\s*([ABCPQS]\d\d)\s*(?:[-－—–]\s*(2))?\s*】(?:\*\*|__)?[ \t]*(.*)$/
+const MARK_LIKE = /^[\s#>*_]*(?:[【\[［(（]\s*[ABCPQS]\s*\d|[ABCPQS]\d\d\s*(?:[-－—–]\s*2)?\s*[】\]］)）])/
 const USER_LINE = /^\s*(?:继续|请继续|继续。|继续吧|go on|continue)\s*$/i
 function splitTranscript(raw, ids) {
   const lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n')
@@ -2181,8 +2188,8 @@ function cmdImportPaste(o) {
     } else {
       // 分题：answers/<代号>/Sxx-rN.md（第二轮 Sxx-rN.turn2.md 或文件里“## 第二轮”）
       conds.add(condOf(COND.single))
-      for (const f of fs.readdirSync(p).filter((x) => /^[ABPQS]\d\d-r\d+\.md$/.test(x)).sort()) {
-        const [, id, rep] = /^([ABPQS]\d\d)-r(\d+)\.md$/.exec(f)
+      for (const f of fs.readdirSync(p).filter((x) => /^[ABCPQS]\d\d-r\d+\.md$/.test(x)).sort()) {
+        const [, id, rep] = /^([ABCPQS]\d\d)-r(\d+)\.md$/.exec(f)
         const q = qs.get(id)
         if (!q) { report.damaged.push(`${ent}/${f}：题集里没有 ${id}`); continue }
         const raw = fs.readFileSync(path.join(p, f), 'utf8')
