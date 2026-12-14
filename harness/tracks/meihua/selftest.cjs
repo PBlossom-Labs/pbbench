@@ -169,6 +169,33 @@ check('报告“裁决版本”一节：各家版本不一致、没跟上现行�
     assert.deepStrictEqual(s.systems.Q.missing, ['R2', 'R3', 'R4']); assert.ok(s.uneven)
   } finally { if (old === undefined) delete process.env.PBB_RULINGS; else process.env.PBB_RULINGS = old; fs.rmSync(tmp, { recursive: true, force: true }) }
 })
+check('裁决部分被取代：旧版本照旧文、新版本用现行原文；现行原文必须取自原文；新评委提示词口径段带版本号', () => {
+  const t = FAKE_RULINGS.replace('版本：v4', '版本：v5').replace('- 管：假类正分\n\n复核规则：\n\n```json\n{"mode":"recheck","item":{"textRe":"^取日","positive":true},"suspect":{"judged":"hit"}}', '- 管：假类正分\n- 状态：部分被 R5 取代\n- 现行原文：且理由要对上盘。\n\n复核规则：\n\n```json\n{"mode":"recheck","item":{"textRe":"^取日","positive":true},"suspect":{"judged":"hit"}}') +
+    '\n## R5 · 戊\n\n- 日期：2000-01-05\n- 原文：只看取法。\n- 提示词：已定裁决\n- 起因：假\n- 管：假类正分\n'
+  const T = RU.parseRulings(t)
+  assert.strictEqual(T.byId.get('R2').supersededBy, 'R5')
+  assert.deepStrictEqual(RU.promptLines(T, { upTo: 4 }), ['F. **甲口径**：说出理由才算。且理由要对上盘。'])
+  const b = RU.rulingsBlock(T)
+  assert.ok(b.includes('裁决表 v5') && b.includes('- R5：只看取法。') && b.includes('- R3：说一半也算。'))
+  assert.throws(() => RU.parseRulings(t.replace('- 现行原文：且理由要对上盘。', '- 现行原文：改写过的话。')), /不是原文里的一段/)
+  assert.throws(() => RU.parseRulings(t.replace('- 现行原文：且理由要对上盘。\n', '')), /现行原文/)
+})
+check('复核规则 rules：两边不同→复核；答卷没写取法→程序定没做到（原判已是没做到就算一致）；判做到且写了卦气→不动；其余复核', () => {
+  const rules = [{ judged: 'split', then: 'recheck' }, { answerNotRe: '取法', then: 'miss', reason: '没写取法' }, { judged: 'hit', answerRe: '甲日', then: 'keep' }, { judged: 'hit', then: 'recheck' }, { judged: 'miss', then: 'recheck' }]
+  const v = (...h) => h.map((x) => ({ hit: x, quote: '' }))
+  assert.strictEqual(RU.ruleDecide(rules, v(true, false), true, '').status, 'recheck')
+  assert.deepStrictEqual(RU.ruleDecide(rules, v(true, true), false, '只报日期'), { status: 'program', decision: { hit: false, quote: '' }, reason: '没写取法' })
+  assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '只报日期').status, 'consistent')
+  assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取甲日').status, 'consistent')
+  assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取最早').status, 'recheck')
+  assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '按取法取最早').status, 'recheck')
+  const T = RU.parseRulings(FAKE_RULINGS.replace('"suspect":{"judged":"miss","answerRe":"取法"}', `"rules":${JSON.stringify(rules)},"promptRulings":[{"id":"R1"},{"id":"R3"}]`))
+  const p = RU.recheckPrompt({ itemText: '取日条', answerText: '答', texts: RU.promptTexts(T, T.byId.get('R3')) })
+  assert.ok(p.includes('R1、R3 合起来用') && p.includes('R1：**甲口径**') && p.includes('R3：说一半也算。'))
+  const pn = RU.recheckPrompt({ itemText: '取日条', answerText: '答', texts: RU.promptTexts(T, T.byId.get('R3')), note: '甲按乙理解。' })
+  assert.ok(pn.indexOf('【复核说明（不是裁决原文）】甲按乙理解。') > pn.indexOf('R3：说一半也算。') && pn.indexOf('甲按乙理解') < pn.indexOf('【回答】'))
+})
+
 check('现行裁决表（私有，有才查）：能解析，带复核规则的条目规则合法', () => {
   const f = RU.rulingsPath()
   if (!f || !fs.existsSync(f)) throw new Need('裁决表 RULINGS.md', '私有文件，设 PBB_RULINGS 或 PBB_DEVSET')
