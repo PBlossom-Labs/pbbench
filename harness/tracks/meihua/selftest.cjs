@@ -44,6 +44,17 @@ check('评委判“月令五态说错”：程序拿盘上四令核对（五态�
   assert(RB.verifySeasonClaim('月令有气而日辰不助', se).verdict === 'unknown')
 })
 
+check('web-short 一题写了多行读盘声明（先错后注“以下面这一行为准”）：取最后一行', () => {
+  const P = require('./lib/parse.cjs')
+  const bad = '体=下坎水｜用=上兑金｜本=体克｜体互=体克｜用互=体泄｜变=比和｜四令=囚死相相｜方向=阻｜走势=平稳｜应期=1月18日前后'
+  const good = '体=下坎水｜用=上兑金｜本=生体｜体互=体克｜用互=体泄｜变=比和｜四令=囚死相相｜方向=顺｜走势=平稳｜应期=1月18日前后'
+  const r = P.parseDeclLine(`${bad}\n（注：上一行“本”写错了，以下面这一行为准）\n${good}`)
+  assert(r.ok && r.value.tiyong.rel_ben === "生体" && r.value.conclusion.direction === "顺", JSON.stringify(r.value))
+  assert(r.fixes.some((f) => /取最后一行/.test(f)), r.fixes.join('；'))
+  const one = P.parseDeclLine(good)
+  assert(one.ok && !one.fixes.some((f) => /取最后一行/.test(f)))
+})
+
 // 评委 mock：单答——对说反体用的那份给一条能逐字引出的错句和一条引不出的错句；两两——含“一定能过”的一方输，
 // 两边都不含时永远选第 1 个（模拟位置偏差，换位后应记平局）
 const BAD_QUOTE = '离火生巽木，用生体，主有进益之喜（#9）。'

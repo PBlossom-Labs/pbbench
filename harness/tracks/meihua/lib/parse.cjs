@@ -86,10 +86,13 @@ function parseDeclLine(raw) {
   const fixes = [], unknown = []
   let s = String(raw || '').replace(/```\w*/g, '').trim()
   if (!s) return { ok: false, error: '读盘声明为空或缺失', fixes }
-  // 取含“体”“方向”键的那一行（声明行前后多出的文字不算）
+  // 取含“体”键、用｜分隔的声明行（声明行前后多出的文字不算）。同一题写了多行声明（常见：先写一行，再注“以下面这一行为准”改正），
+  // 取最后一行；前面那行的错评委照样在全文里看得到，算不算一般错项由评委判（v0.2.1 口径）
   const lines = s.split('\n').map((l) => l.trim()).filter(Boolean)
-  const line = lines.find((l) => /体\s*[=＝:：]/.test(l) && /[｜|]/.test(l)) || lines.find((l) => /[｜|]/.test(l))
+  const cands = lines.filter((l) => /体\s*[=＝:：]/.test(l) && /[｜|]/.test(l))
+  const line = cands.length ? cands[cands.length - 1] : lines.filter((l) => /[｜|]/.test(l)).pop()
   if (!line) return { ok: false, error: '找不到用｜分隔的声明行', fixes }
+  if (cands.length > 1) fixes.push(`写了 ${cands.length} 行声明，取最后一行`)
   if (lines.length > 1) fixes.push('声明行前后多出的文字不算进声明')
   if (/\|/.test(line)) fixes.push('半角 | 当作｜')
   const got = {}
