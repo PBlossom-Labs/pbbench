@@ -697,7 +697,7 @@ async function main() {
     fs.rmSync(dirP, { recursive: true, force: true })
     E.cmdMakePaste({ run: runP })
     const pdir = path.join(dirP, 'paste')
-    const paper = fs.readFileSync(path.join(pdir, 'PBB-卷.md'), 'utf8'), t2file = fs.readFileSync(path.join(pdir, 'PBB-第二轮.md'), 'utf8')
+    const paper = fs.readFileSync(path.join(pdir, 'PBB-paper.md'), 'utf8'), t2file = fs.readFileSync(path.join(pdir, 'PBB-round2.md'), 'utf8')
     check('make-paste 分题版：每题一段消息＝SKILL 原文 + 分隔行 + 用户消息，和 API 发出去的逐字一致；两轮题另有追问文件', () => {
       const { buildMessages } = require('./lib/prompt.cjs')
       for (const q of PS.questions) {
@@ -708,7 +708,7 @@ async function main() {
       // 和 ask 存下的用户消息一致（前面两轮 mock 跑过 S04）
       assert(fs.readFileSync(path.join(pdir, 'single', 'S04.md'), 'utf8').endsWith(PASTE.PASTE_SEP + a04.userMessage))
     })
-    check('整卷 PBB-卷.md：开头是 SKILL 和半盘说明，10 题都有题号、盘面、问题，写明每条只答 5 题、【Sxx】标记、等“继续”、【全部答完】；绝不出现第二轮追问', () => {
+    check('整卷 PBB-paper.md：开头是 SKILL 和半盘说明，10 题都有题号、盘面、问题，写明每条只答 5 题、【Sxx】标记、等“继续”、【全部答完】；绝不出现第二轮追问', () => {
       const skill = fs.readFileSync(E.FILES.SKILL, 'utf8').trim()
       assert(paper.indexOf(skill) > 0 && paper.indexOf(skill) < paper.indexOf('### 题号 S01'))
       assert(/盘面档位：半盘/.test(paper.slice(0, paper.indexOf('### 题号 S01'))))

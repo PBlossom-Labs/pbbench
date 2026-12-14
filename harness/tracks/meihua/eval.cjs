@@ -8,7 +8,7 @@
 //   judge        LLM 评委按题分批、逐条判评分点（STANDARD 第 7 节）；每个评委跑一次，用 --judge-name 区分
 //   grade        程序判分：读盘声明比对、方向、卡片等（report 会自动先跑）
 //   report       出报告：runs/<run>/report.md 和 report.json
-//   make-paste   网页版手动答题：写 runs/<run>/paste/（整卷 PBB-卷.md、第二轮 PBB-第二轮.md；分题版 single/Sxx.md，和 API 消息逐字一致）
+//   make-paste   网页版手动答题：写 runs/<run>/paste/（整卷 PBB-paper.md、第二轮 PBB-round2.md；分题版 single/Sxx.md，和 API 消息逐字一致）
 //   import-paste 读 paste/answers/：A.md 是整段对话导出（按【Sxx】【Sxx-2】切开），<代号>/Sxx-r1.md 是分题回答；再跑 grade、report
 //   reveal       --map A=模型甲,B=模型乙：评完再填代号对应的模型（写 reveal.json），之前报告只显示代号
 //   render       不调接口，把评委提示词写成文件（读 --from 目录的 ans/，写 prompts/），交给别处的评委
@@ -1521,7 +1521,7 @@ function itemsMarkdown(o, L0) {
 //   整卷文件：一个文件交给模型，模型每条回复答 5 题、等“继续”，全部答完再在同一对话里发第二轮文件；整段对话复制回来。
 //   分题：一题开一个新对话，粘贴一段消息（和 API 的 system + user 逐字一致），两轮题再发追问。
 const PASTE = require('./lib/paste.cjs')
-const PAPER_FILE = 'PBB-卷.md', TURN2_FILE = 'PBB-第二轮.md', PER_REPLY = 5
+const PAPER_FILE = 'PBB-paper.md', TURN2_FILE = 'PBB-round2.md', PER_REPLY = 5
 const COND = { paper: '整卷文件', single: '分题（网页版手动）' }
 const answerCondition = (a) => a.answerCondition || (a.provider === 'import' ? '导入批次' : 'API')
 function paperText(qs) {

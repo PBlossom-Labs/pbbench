@@ -98,7 +98,7 @@ STANDARD 3.4 要求每题独立答 3 次，所以 ask 加 `--repeats 3`（10 题
 node harness/tracks/meihua/eval.cjs make-paste --run web
 ```
 
-把 `runs/web/paste/PBB-卷.md` 整个发给模型。它每条回复答 5 题，你回“继续”，直到它写出【全部答完】；再在同一个对话里发 `PBB-第二轮.md`。答完把整段对话复制下来，存成 `runs/web/paste/answers/A.md`。代号只用字母，哪个字母是哪个模型先自己记着。同一个模型重答，开新对话再做一遍，存成 `A-r2.md`、`A-r3.md`。想一题一个对话，用 `paste/single/` 里的分题版，做法见 `paste/README.md`。
+把 `runs/web/paste/PBB-paper.md` 整个发给模型。它每条回复答 5 题，你回“继续”，直到它写出【全部答完】；再在同一个对话里发 `PBB-round2.md`。答完把整段对话复制下来，存成 `runs/web/paste/answers/A.md`。代号只用字母，哪个字母是哪个模型先自己记着。同一个模型重答，开新对话再做一遍，存成 `A-r2.md`、`A-r3.md`。想一题一个对话，用 `paste/single/` 里的分题版，做法见 `paste/README.md`。
 
 ```sh
 node harness/tracks/meihua/eval.cjs import-paste --run web
