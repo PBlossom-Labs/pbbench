@@ -87,6 +87,7 @@ function bodyChecks(body, sol) {
     for (const m of sen.matchAll(new RegExp(`([金木水火土])(生|克|剋)(?:[${GUA}])?([金木水火土])`, 'g'))) {
       const [, a, op, b] = m
       const ok = op === '生' ? GEN[a] === b : CTL[a] === b
+      if (/^.{0,2}(不对|不成立|是错的|说错了|有误)/.test(sen.slice(m.index + m[0].length))) continue // “水克土不对，这里是土克水”：在纠正，不是答卷的说法
       if (!ok) fatal.push({ type: '生克说反', rule: '五行生克表', quote: sen, detail: `“${a}${op}${b}”不成立（${op === '生' ? `${a}生${GEN[a]}` : `${a}克${CTL[a]}`}）` })
     }
     // 2. 单卦配五行（“离火”“巽木”）：卦的五行说错算五行说错
@@ -103,7 +104,7 @@ function bodyChecks(body, sol) {
         const bad = m[1] !== want.pos || (m[2] && m[2] !== want.gua)
         if (bad) fatal.push({ type: '体用颠倒', rule: `正文${role}卦位置`, quote: sen, detail: `盘上${role}卦是${want.pos}卦${want.gua}` })
       }
-      const re2 = new RegExp(`([${GUA}])卦?[金木水火土]?(?:为|是|作)${role}(?![互之用体泄克生])`, 'g')
+      const re2 = new RegExp(`([${GUA}])卦?[金木水火土]?(?:为|是|作)${role}(?![互之用体泄克生所])`, 'g') // “艮土为体所克”是被体克，不是取艮为体
       for (const m of s.matchAll(re2)) {
         if (m[1] !== want.gua) fatal.push({ type: '体用颠倒', rule: `正文取${role}`, quote: sen, detail: `盘上${role}卦是${want.gua}` })
       }

@@ -129,6 +129,16 @@ async function main() {
     const r = bodyChecks('中间互卦坎水是体泄。变卦离火是体泄。', solA02())
     assert(!r.fatal.some((x) => x.type === '体用颠倒'), JSON.stringify(r.fatal))
   })
+  check('正文取体：“体互艮土为体所克”是被体克，不判体用颠倒；“艮土为体”仍判', () => {
+    const r = bodyChecks('体互艮土为体所克，属吉。', solA02())
+    assert(!r.fatal.some((x) => x.type === '体用颠倒'), JSON.stringify(r.fatal))
+    const r2 = bodyChecks('取艮土为体。', solA02())
+    assert(r2.fatal.some((x) => x.type === '体用颠倒' && x.rule === '正文取体'), JSON.stringify(r2.fatal))
+  })
+  check('正文生克：“水克土不对，这里是土克水”是在纠正，不判生克说反', () => {
+    const r = bodyChecks('变卦的水克土不对，这里是土克水。', solA02())
+    assert(!r.fatal.some((x) => x.type === '生克说反' && x.rule === '五行生克表'), JSON.stringify(r.fatal))
+  })
   check('正文规则：“火生木”判生克说反，“互卦见坎”标无中生有疑似', () => {
     const r = bodyChecks('离火生巽木，用生体。互卦见坎，有险。', solA02())
     assert(r.fatal.some((x) => x.type === '生克说反'))
