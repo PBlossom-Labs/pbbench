@@ -13,6 +13,7 @@
 //   - 提示词：F|G|H|I（评委提示词里的口径行标签）｜附在 R2 后｜已定裁决｜不进评委提示词（程序直改）
 //   - 起因：……
 //   - 管：……
+//   - 视同覆盖：R11（理由）（可选；不改旧判的补充说明：按 R11 评过的记录算按它评过）
 //   - 状态：部分被 R11 取代……（可选）；- 现行原文：……（可选，被部分取代后仍有效的那部分，须逐字取自原文）
 //   - 现行原文（v12 修订）：……（措辞修订：可以不逐字取自原文，但变更日志里 v12 必须是“修订”行）
 //   复核规则：```json {mode, item, suspect, fatal, hint} ```（可选）
@@ -60,6 +61,8 @@ function parseRulings(text) {
     for (const m of sec.matchAll(/^- 缺口说明（([^）]+)）：(.*)$/gm)) for (const sy of m[1].split(/[、,，\s]+/).filter(Boolean)) r.gapNotesBy[sy] = m[2]
     const rv = /^- 现行原文（v(\d+) 修订）：(.*)$/m.exec(sec)
     if (rv) { r.currentText = rv[2]; r.currentRevised = +rv[1]; r.previousText = field('修订前现行原文') || null }
+    // 视同覆盖：R11（理由）——不改旧判的裁决，按所列裁决评过或复核过的记录算按它评过
+    r.coveredWith = (/^(R\d+(?:[、,，]\s*R\d+)*)/.exec(field('视同覆盖')) || [, ''])[1].split(/[、,，]\s*/).filter(Boolean)
     if (!r.text) throw new Error(`${r.id} 没有原文`)
     const sb = /被 (R\d+) 取代/.exec(r.status)
     if (sb) r.supersededBy = sb[1]
@@ -75,6 +78,7 @@ function parseRulings(text) {
     rulings.push(r)
   }
   rulings.forEach((r, i) => { if (r.no !== i + 1) throw new Error(`裁决编号要从 R1 连续往下排，第 ${i + 1} 条是 ${r.id}`) })
+  for (const r of rulings) for (const id of r.coveredWith) if (!rulings.some((x) => x.id === id)) throw new Error(`${r.id} 视同覆盖写了 ${id}，表里没有`)
   for (const r of rulings) if (r.supersededBy && !rulings.some((x) => x.id === r.supersededBy)) throw new Error(`${r.id} 说被 ${r.supersededBy} 取代，表里没有 ${r.supersededBy}`)
   // 变更日志：每个版本一行；“加 Rn”定 Rn 从哪个版本起有效，“修订”行不加裁决
   const log = Array.from(text.matchAll(/^\| v(\d+) \| ([^|]*) \| (.*) \|\s*$/gm), (m) => ({ v: +m[1], date: m[2].trim(), text: m[3].trim() }))
@@ -139,6 +143,10 @@ function coveredSet(rec, T) {
   const base = +String(ru.base || 'v0').replace(/^v/, '')
   if (T) { for (const r of T.rulings) if (r.since <= base) s.add(r.id) } else for (let i = 1; i <= base; i++) s.add(`R${i}`)
   for (const a of ru.applied || []) if (FULL_HOW.has(a.how)) s.add(a.id)
+  // 视同覆盖：所列裁决都系统地补过（单条复核、程序直改等，不算初评版本里带的），这条也算评过（不改旧判的补充说明，
+  // 如 R17 和 R11 合并复核时的分类判法一致；初评时只是提示词里有 R11、没经过那轮复核的不算）
+  const done = new Set((ru.applied || []).filter((a) => FULL_HOW.has(a.how)).map((a) => a.id))
+  if (T) for (const r of T.rulings) if (r.coveredWith && r.coveredWith.length && r.coveredWith.every((id) => done.has(id))) s.add(r.id)
   return s
 }
 // 覆盖到的版本号：从 v1 起往上数，某个版本新加的裁决都在 coveredSet 里就算覆盖到它；修订版本不加裁决，前一版覆盖到了它也就覆盖到了

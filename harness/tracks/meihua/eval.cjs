@@ -781,9 +781,12 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const realSystems = systems.filter((s) => !/^fake-/.test(s))
   const pairwise8 = ST.comparePairs(perQ)
   for (const d of Object.values(pairwise8)) { d.needFor5 = ST.questionsNeeded(d.sdDiff, 5) }
-  // 指定对比（runs/<run>/compare-pairs.json：{"title": "…", "pairs": [["M","C"], …]}，差按前减后，Holm 只在这几对里校正）
+  // 指定对比（runs/<run>/compare-pairs.json，差按前减后）：单组写 {"title": "…", "note": "…", "pairs": [["M","C"], …]}，
+  // 多组写 {"groups": [{title, note, pairs}, …]}；每组各自做 Holm 校正（只在本组几对里校正）。还没有分数的代号那一对先跳过
   const cpF = path.join(dir, 'compare-pairs.json')
-  const comparePick = fs.existsSync(cpF) ? (() => { const c = JSON.parse(fs.readFileSync(cpF, 'utf8')); return { title: c.title || '指定对比', note: c.note || '', res: ST.comparePairs(perQ, { only: c.pairs }) } })() : null
+  const comparePicks = fs.existsSync(cpF) ? (() => { const c = JSON.parse(fs.readFileSync(cpF, 'utf8')); return (c.groups || [c]).map((g) => ({ title: g.title || '指定对比', note: g.note || '', res: ST.comparePairs(perQ, { only: g.pairs }) })) })() : []
+  // comparePick 保留为第一组（旧脚本按它读）
+  const comparePick = comparePicks[0] || null
   const ranks = systems.length >= 2 ? IT.bootstrapRanks(perQ, { n: 1000, seed: 1 }) : null
   // 同一题多次作答的波动：每个系统每题各次重复的标准差，再按题合并（方差平均后开方）
   const repeatSD = {}
@@ -983,7 +986,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, comparePick, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    pairwise8, comparePick, comparePicks, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
@@ -1283,11 +1286,12 @@ function toMarkdown04(v) {
   if (v.judgeFatal.length) L.push('<details><summary>评委 fatal 逐条归类</summary>', '', ...v.judgeFatal.map((x) => `- ${x.judge} ${x.system} ${x.id}：${x.fatal ? `读错盘·${x.type}` : '降为一般错项'}（${x.by}）——${x.text}`), '', '</details>', '')
   if (v.ownVsOther.length) L.push('### 同家评委给同家答卷，比另一个评委高多少', '', ...v.ownVsOther.map((x) => `- ${x.judge} 评委给 ${x.system} 答卷 ${x.own}，${x.other} 评委给 ${x.otherScore}：高 ${x.diff}`), '')
   L.push('### 自我偏好（简单算法）', '', v.selfPreference.length ? v.selfPreference.map((x) => `- ${x.judges.join(' 与 ')} 评 ${x.systems.join(' 与 ')}：${x.value}${x.warn ? '（超过 3 分：同家评委，存在自我偏好，不能当公开榜）' : ''}`).join('\n') : '- 不适用（系统名里没有和评委同名的模型）', '')
-  if (v.comparePick && Object.keys(v.comparePick.res).length) {
-    L.push(`### ${v.comparePick.title}（逐题配对差；Holm 只在这几对里校正）`, '')
-    if (v.comparePick.note) L.push(v.comparePick.note, '')
+  for (const cp of v.comparePicks || (v.comparePick ? [v.comparePick] : [])) {
+    if (!Object.keys(cp.res).length) continue
+    L.push(`### ${cp.title}（逐题配对差；Holm 只在本组这几对里校正）`, '')
+    if (cp.note) L.push(cp.note, '')
     L.push('| 对（前减后） | 题数 | 分差 | 配对差标准差 | 95% 区间（未校正） | p | Holm 校正 p | Holm 水平下的区间 | 分出高下 |', '|---|---|---|---|---|---|---|---|---|')
-    for (const [k, d] of Object.entries(v.comparePick.res)) L.push(`| ${k} | ${d.n} | ${d.diff} | ${d.sdDiff} | [${d.ci95[0]}, ${d.ci95[1]}]（${d.method}） | ${d.p.toFixed(3)} | ${d.pHolm.toFixed(3)} | [${d.ciHolm[0]}, ${d.ciHolm[1]}]（${(100 * d.holmLevel).toFixed(1)}%） | ${d.separated ? '是' : '否'} |`)
+    for (const [k, d] of Object.entries(cp.res)) L.push(`| ${k} | ${d.n} | ${d.diff} | ${d.sdDiff} | [${d.ci95[0]}, ${d.ci95[1]}]（${d.method}） | ${d.p.toFixed(3)} | ${d.pHolm.toFixed(3)} | [${d.ciHolm[0]}, ${d.ciHolm[1]}]（${(100 * d.holmLevel).toFixed(1)}%） | ${d.separated ? '是' : '否'} |`)
     L.push('')
   }
   if (Object.keys(v.pairwise8).length) {

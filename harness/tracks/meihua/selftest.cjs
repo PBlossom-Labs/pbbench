@@ -188,6 +188,13 @@ check('复核规则 rules：两边不同→复核；答卷没写取法→程序�
   assert.strictEqual(RU.ruleDecide(rules, v(false, false), false, '只报日期').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取甲日').status, 'consistent')
   assert.strictEqual(RU.ruleDecide(rules, v(true, true), false, '按取法取最早').status, 'recheck')
+  // 视同覆盖：所列裁决评过就算评过
+  {
+    const t2 = RU.parseRulings(['版本：v2', '', '| v1 | d | 加 R1 |', '| v2 | d | 加 R2 |', '', '## R1 · a', '- 原文：甲', '', '## R2 · b', '- 原文：乙', '- 视同覆盖：R1（判法一致）', ''].join('\n'))
+    assert.deepStrictEqual(t2.byId.get('R2').coveredWith, ['R1'])
+    assert.ok(RU.coveredSet({ rulings: { base: 'v0', applied: [{ id: 'R1', how: '单条复核' }] } }, t2).has('R2'))
+    assert.ok(!RU.coveredSet({ rulings: { base: 'v0', applied: [] } }, t2).has('R2'))
+  }
   // then:'flag' 只列不改；程序判做到时引答卷原句（quoteRe），找不到原句就改列为拿不准
   const r2 = [{ answerRe: '据爻辞', then: 'flag', reason: '可能拿爻辞定' }, { then: 'hit', quoteRe: '没有断辞', reason: '写了没有断辞' }]
   assert.strictEqual(RU.ruleDecide(r2, v(false, false), false, '据爻辞断，没有断辞').status, 'flagged')
