@@ -1700,7 +1700,7 @@ function cmdMakePaste(o) {
   }
   fs.writeFileSync(path.join(out, 'README.md'), [
     '# 手动答题', '',
-    `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。每份新开一个对话，照下面 1–2 步答完；${parts.length} 段对话依次复制，接在一起存进同一个 \`answers/A.md\`。`, ''] : []), `1. 新开一个对话，把 \`${parts.length > 1 ? 'PBB-paper-N.md' : PAPER_FILE}\` 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
+    `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。${parts.length} 份都在同一个对话里依次发（v0.2.1 起，不每份新开对话）：照下面 1–2 步答完第 1 份，再在同一个对话里发下一份；整段对话复制下来存进 \`answers/A.md\`。`, ''] : []), `1. ${parts.length > 1 ? '新开一个对话，把 \`PBB-paper-1.md\`' : `新开一个对话，把 \`${PAPER_FILE}\``} 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
     (per || qs.length) <= perReply ? '2. 模型一条回复答完整份卷；回复被截断、没写【全部答完】时，发一句“继续”让它从断掉的那题接着答。' : `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
     '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
     '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
