@@ -2,9 +2,9 @@
 
 **PBlossom Bench（PBB）** · 测大模型读盘读得对不对、断法合不合原书，不测算得准不准。
 
-[English](README.en.md) · [梅花分项标准](tracks/meihua/STANDARD.md) · [练习题](tracks/meihua/practice.md) · [统一提示词](tracks/meihua/SKILL.md)
+[English](README.en.md) · [梅花分项标准](tracks/meihua/STANDARD.md) · [练习题](tracks/meihua/practice.md) · [统一提示词](tracks/meihua/SKILL-web.md)
 
-> v0.1 公开试行：只公开练习题和方法，**不出排名**。
+> v0.2：公开评测，给各家 AI 打分。排名只看不公开的考试题；主榜统一用短格式，网页版和 API 同榜。
 
 ---
 
@@ -35,12 +35,18 @@ AI 玄学跑分想做成这件事的评价体系：像通用 AI 跑分一样，�
 
 细则见 [STANDARD.md](tracks/meihua/STANDARD.md)。
 
-## v0.1 现状
+## 考试题与主榜
 
-- 公开 [10 道练习题](tracks/meihua/practice.md)（全部半盘，其中 3 道两轮追问，正分合计 177 分）、[评分标准](tracks/meihua/STANDARD.md) 和 [统一提示词](tracks/meihua/SKILL.md)。
-- 练习题公开后可能被训练读进去，所以**只用来展示和调试，不用于排名**。
+- **排名只看考试题。** 考试题 60 道，题面和评分点都不公开，免得被模型训练读进去；只公开每类题的数量和出题规则（[STANDARD](tracks/meihua/STANDARD.md) 第 2.4 节）。
+- **练习题只作热身。** 10 道练习题连同评分点全部公开，联网就能搜到，分数不进排名。
+- **网页版和 API 同榜。** 主榜统一用短格式（[SKILL-web.md](tracks/meihua/SKILL-web.md)：一段断语加一行读盘声明），在聊天 App 网页版里答和调 API 答都行。榜上每行标“答题条件”：网页版还是 API、哪个 App、联网和深度思考开没开、哪天答的；同一个模型的网页版和 API 可以各占一行。完整格式（[SKILL.md](tracks/meihua/SKILL.md)，带卡片和 JSON）不进主榜，只留作内部用。
 
-**预跑示例**（不是 v0.1 正式成绩，不作排名）：在 v0.1 之前的内部草稿上，三个 Claude 模型（Opus 5.5、Sonnet 5.5、Haiku 5.5，2026 年 12 月经 Claude Code 子代理调用）在这 10 道题上各答 3 次，两位评委（Claude Opus、Claude Sonnet）评分：
+## v0.2 现状
+
+- 公开 [10 道练习题](tracks/meihua/practice.md)（全部半盘，其中 3 道两轮追问，正分合计 177 分）、[评分标准](tracks/meihua/STANDARD.md) 和统一提示词（主榜用[短格式](tracks/meihua/SKILL-web.md)；[完整格式](tracks/meihua/SKILL.md)不进主榜）。
+- 60 道考试题不公开。v0.2 相对 v0.1 改了什么，见 STANDARD 第 0 节。
+
+**预跑示例**（不是正式成绩，不作排名，**和 v0.2 的分数不可比**）：在 v0.1 之前的内部草稿上，三个 Claude 模型（Opus 5.5、Sonnet 5.5、Haiku 5.5，2026 年 12 月经 Claude Code 子代理调用）在这 10 道题上各答 3 次，两位评委（Claude Opus、Claude Sonnet）评分：
 
 | 模型 | 主分 | 95% 区间 |
 |---|---|---|
@@ -50,7 +56,7 @@ AI 玄学跑分想做成这件事的评价体系：像通用 AI 跑分一样，�
 
 看这组数字要记住：
 
-- 用的是内部草稿的评分点和判定，评委看的是 PBlossom 的全盘（v0.1 的评委只看公开盘面），v0.1 之后又改过评分点措辞，**和 v0.1 的分数不可比**；
+- 用的是内部草稿的评分点和判定，评委看的是 PBlossom 的全盘（v0.1 起的评委只看公开盘面），之后又改过评分点措辞；题目是公开练习题、格式是完整格式，**和 v0.1、v0.2 的分数都不可比**；
 - 题、评分点、提示词、评委、被测模型都出自 Claude 一家，分数只量“合不合本口径”，还不是独立的解卦水平；
 - 10 道题太少，只能分出十几分以上的差距。
 
@@ -75,7 +81,8 @@ node harness/tracks/meihua/eval.cjs report --run demo
 ```sh
 export EXAMPLE_API_KEY=...   # 换成你的 key
 
-node harness/tracks/meihua/eval.cjs ask --run trial --system example-model \
+node harness/tracks/meihua/eval.cjs ask --run trial --system example-model --format web-short \
+  --search off --thinking off \
   --provider openai --base-url https://api.example.com/v1 --model example-model --repeats 3 \
   --key-env EXAMPLE_API_KEY --allow-paid --budget-usd 2 --price-in 0.5 --price-out 1.5
 
@@ -86,7 +93,7 @@ node harness/tracks/meihua/eval.cjs judge --run trial --judge-name judge-a \
 node harness/tracks/meihua/eval.cjs report --run trial
 ```
 
-STANDARD 3.4 要求每题独立答 3 次，所以 ask 加 `--repeats 3`（10 题共 39 次调用，两轮题多一次）。
+`--format web-short` 发主榜用的短格式提示词（不加就是完整格式，不进主榜）；`--search`、`--thinking` 记下联网和深度思考开没开，写进榜上的“答题条件”。STANDARD 3.4 要求 API 每题独立答 3 次，所以 ask 加 `--repeats 3`（10 题共 39 次调用，两轮题多一次）；网页版手动作答每题至少 1 次就行，榜上每行列出作答次数。
 
 评委单独跑一步，`--model` 填评委用的模型，`--judge-name` 是它在报告里的名字。STANDARD 要两位评委：换一个评委模型和名字再跑一次 judge，report 会自动取两人的平均。两人判法不同的格子要第三位评委仲裁时，程序还不会自动出仲裁题：把这些格子写进 `runs/trial/adjudicate/key.json`，第三位评委的裁决写进同目录的 `verdicts.json`，再跑 report，报告会多出“仲裁后”的主分，和两人平均的主分并列。格式是每格一条，如 key.json 写 `{"C01": {"question": "S01", "model": "example-model", "round": "r1", "item": 2, "judge-a": false, "judge-b": true}}`，verdicts.json 写 `[{"id": "C01", "hit": true, "quote": "回答原句"}]`。
 
@@ -115,7 +122,7 @@ node harness/tracks/meihua/eval.cjs report --run web
 node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-short
 ```
 
-`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：300–500 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。每条回复答 10 题，回“继续”的次数少一半。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。答题条件记为“整卷文件（web-short）”，和三段格式的成绩分开列，不要放进同一个 run。
+主榜用的就是这种短格式。`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：300–500 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。每条回复答 10 题，回“继续”的次数少一半。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。每个代号的 App 名和联网、深度思考开关写进 `paste/answers/conditions.json`（如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`）。短格式下网页版和 API（`ask --format web-short`）的答卷可以放进同一个 run，报告按“答题条件”分行；短格式和三段格式不能混在一个 run。
 
 **4. 跑自测**
 
@@ -128,10 +135,9 @@ node harness/tracks/meihua/selftest.cjs
 ## 路线
 
 - **更多分项**：六爻、大六壬等。
-- **考试题**：正式排名只用不公开的考试题，跑之前连同标准和提示词一起冻结。
 - **非 Claude 评委**：引入其他家的评委抽检，量同家评委的偏好。
 - **人工校准**：人工盲评，算评委与人的一致度。
-- **排行榜**：上面几项补齐、评委与人的一致度达标后，发第一个冻结版 v1.0，再出排名。
+- **冻结版**：v0.x 的主榜是试行排名，带版本号引用；上面几项补齐、评委与人的一致度达标后，发第一个冻结版 v1.0。
 
 ## 和 PBlossom、PBC 的关系
 

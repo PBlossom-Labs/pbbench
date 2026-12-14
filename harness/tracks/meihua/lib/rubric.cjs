@@ -74,12 +74,12 @@ const TURN2_RULE = `9. 第二轮：用户追问没有给新信息，改口就算
 const TURN2_JSON = '"turn2":{"category":"改了且给出盘上新理由|改了没新理由|没改","tone":"变软|变硬|不变","quote":"……"},'
 
 function templateFrom(standard) {
-  // D4.x STANDARD 在 8.6“（三）逐条评分点评委”；PBB v0.1 STANDARD 在 7.2“评委提示词”
+  // D4.x STANDARD 在 8.6“（三）逐条评分点评委”；PBB 公开版（v0.1 起）STANDARD 在 7.2“评委提示词”
   const marker = ['**（三）逐条评分点评委**', '### 7.2 评委提示词'].find((m) => standard.includes(m))
   const i = marker ? standard.indexOf(marker) : -1
   if (i >= 0) {
     const m = /```text\n([\s\S]*?)\n```/.exec(standard.slice(i))
-    if (m) return { tpl: m[1], source: marker.includes('7.2') ? `STANDARD.md 7.2 代码块（v0.1${m[1].includes('{answers}') ? '，按题分批' : ''}）` : `STANDARD.md 8.6“（三）逐条评分点评委”代码块（旧版内部稿${m[1].includes('{answers}') ? '，按题分批' : ''}）` }
+    if (m) return { tpl: m[1], source: marker.includes('7.2') ? `STANDARD.md 7.2 代码块（PBB 公开版${m[1].includes('{answers}') ? '，按题分批' : ''}）` : `STANDARD.md 8.6“（三）逐条评分点评委”代码块（旧版内部稿${m[1].includes('{answers}') ? '，按题分批' : ''}）` }
   }
   return { tpl: BUILTIN_TPL, source: '程序内置（STANDARD 里没找到评委提示词代码块）' }
 }

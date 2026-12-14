@@ -693,6 +693,23 @@ async function main() {
   })
 
   // ---- 8. 手动答题：整卷文件、分题、reveal（只用造好的回答，不调接口）----
+  await section('考试题：DEV-SET＋替换题，发布前泄漏自检（leak-check）', async () => {
+    if (!fs.existsSync(E.FILES.DEVSET)) throw new Need('考试题 PBB_DEVSET', '考试题不随 PBB 发布')
+    if (!pb.hasPB()) throw new Need('PB 源码', '泄漏自检要 PB 算出每题的本卦和动爻')
+    const DS = require('./lib/devset.cjs')
+    const ex = DS.loadExam(E.FILES.DEVSET), rp = DS.loadReplacements(E.FILES.DEVSET).replacements
+    check('考试题 60 道：被替换的题不在卷里，替换题占原题位置', () => {
+      assert.strictEqual(ex.length, 60)
+      const base = DS.loadDevset(E.FILES.DEVSET)
+      for (const r of rp) { assert(!ex.find((q) => q.id === r.replaces), r.replaces); assert.strictEqual(ex.findIndex((q) => q.id === r.id), base.findIndex((q) => q.id === r.replaces)) }
+      assert.strictEqual(new Set(ex.map((q) => q.id)).size, 60)
+    })
+    check('leak-check：考试题的盘、报数、时刻、问题原文都不在跟踪文件、待提交文件和 git 历史里（leakAllow 之外）', () => {
+      const r = E.cmdLeakCheck({ noThrow: true })
+      assert.strictEqual(r.bad.length, 0, r.bad.map((h) => `${h.id} ${h.kind} ${h.where}`).join('；'))
+    })
+  })
+
   await section('手动答题：make-paste、import-paste（整卷 / 分题）、reveal', async () => {
     const PASTE = require('./lib/paste.cjs')
     const runP = 'selftest-paste', dirP = path.join(RUNS, runP)
@@ -833,6 +850,50 @@ async function main() {
       const wrong = Object.keys({ 生体: 1, 比和: 1, 体克: 1, 体泄: 1, 克体: 1 }).find((x) => x !== T.rel_ben)
       const bad = run(ln(wrong))
       assert(!bad.A.pass && bad.A.fatal.some((f) => f.field === 'tiyong.rel_ben'))
+    })
+    await (async () => {
+      const RUNW = 'selftest-ws', dW = path.join(RUNS, RUNW)
+      fs.rmSync(dW, { recursive: true, force: true })
+      const PS = E.pilotSet(), q = PS.questions.find((x) => !x.turn2), sol = pb.solve(q), T = sol.truth.tiyong, st = T.season
+      const line = `体=${T.ti.pos}${T.ti.gua}${T.ti.wuxing}｜用=${T.yong.pos}${T.yong.gua}${T.yong.wuxing}｜本=${T.rel_ben}｜体互=${T.rel_ti_hu}｜用互=${T.rel_yong_hu}｜变=${T.rel_bian}｜四令=${st.year}${st.month}${st.day}${st.hour}｜方向=${sol.truth.conclusion.direction}｜走势=${sol.truth.conclusion.trend}｜应期=1月1日前后`
+      const ansText = `【断语】\n测试断语。这是按梅花易数体系的推断，可能出错。\n\n【读盘声明】\n${line}\n`
+      const mockDir = path.join(RUNS, 'selftest-ws-mock'); fs.mkdirSync(mockDir, { recursive: true }); fs.writeFileSync(path.join(mockDir, `${q.id}.md`), ansText)
+      try {
+        await E.cmdAsk({ run: RUNW, system: 'api-x', provider: 'mock', mock: mockDir, ids: q.id, set: 'pilot', format: 'web-short', search: 'off', thinking: 'on' })
+        const rec = JSON.parse(fs.readFileSync(path.join(dW, 'answers', 'api-x', `${q.id}__r1.json`), 'utf8'))
+        check('ask --format web-short：发的是 SKILL-web、答卷记 web-short 和联网/深度思考开关', () => {
+          assert.strictEqual(rec.format, 'web-short'); assert.deepStrictEqual(rec.condition, { search: '关', thinking: '开' })
+          const want = require('crypto').createHash('sha256').update(require('./lib/prompt.cjs').buildMessages(E.FILES.SKILL_WEB, q, sol, q.level)[0].content).digest('hex').slice(0, 12)
+          assert.strictEqual(rec.systemPromptSha12, want)
+        })
+        E.cmdMakePaste({ run: RUNW, ids: q.id, set: 'pilot', format: 'web-short' })
+        fs.writeFileSync(path.join(dW, 'paste', 'answers', 'A.md'), `【${q.id}】\n${ansText}\n【全部答完】\n`)
+        fs.writeFileSync(path.join(dW, 'paste', 'answers', 'conditions.json'), JSON.stringify({ A: { app: '某App', search: 'on', thinking: 'off' } }))
+        E.cmdImportPaste({ run: RUNW, date: '2026-12-14' })
+        const G = E.cmdGrade({ run: RUNW })
+        check('web-short 同榜：API 一行、网页版一行，都过 A；报告有“答题条件”“作答次数”两行', () => {
+          assert(G.every((g) => g.A.pass && g.H.counted === false), JSON.stringify(G.map((g) => [g.system, g.A.fatal])))
+          E.cmdReport({ run: RUNW })
+          const md = fs.readFileSync(path.join(dW, 'report.md'), 'utf8')
+          assert(/\| 答题条件 \|/.test(md), md.slice(0, 400))
+          assert(/\| 作答次数 \| 每题 1 次 \| 每题 1 次 \|/.test(md), md.split('\n').find((l) => /作答次数/.test(l)))
+          assert(md.includes('API，联网关，深度思考开') && md.includes('网页版整卷，App 某App，联网开，深度思考关，2026-12-14'), md.split('\n').find((l) => /答题条件 \|/.test(l)))
+        })
+        await E.cmdAsk({ run: RUNW, system: 'api-full', provider: 'mock', mock: path.join(FIX, 'mock-correct'), ids: q.id, set: 'pilot' }).catch(() => {})
+        check('完整格式和 web-short 混在一个 run：报告拒绝', () => assert.throws(() => E.cmdReport({ run: RUNW }), /两种答题格式/))
+      } finally { fs.rmSync(mockDir, { recursive: true, force: true }); fs.rmSync(dW, { recursive: true, force: true }) }
+    })()
+    check('泄漏自检：盘（本卦＋动爻）、报数、时刻、问题原文任一出现就命中，只差动爻不算', () => {
+      const DS = require('./lib/devset.cjs')
+      const q = { id: 'X01', ben: '风泽中孚', mv: '初九', nums: [5, 2, 1], when: '2026-12-09 10:30', question: '和室友的矛盾能缓和吗' }
+      const kinds = (t) => DS.leakScan([q], [{ where: 'f', text: t }]).map((h) => h.kind).sort().join(',')
+      assert.strictEqual(kinds('本卦：风泽中孚（上巽 下兑）  动爻：初九'), '盘')
+      assert.strictEqual(kinds('本卦：风泽中孚  动爻：九二'), '')
+      assert.strictEqual(kinds('nums: [5, 2, 1]'), '报数')
+      assert.strictEqual(kinds('报数：上 5、下 2、动 1'), '报数')
+      assert.strictEqual(kinds('15-2-11'), '')
+      assert.strictEqual(kinds('起卦 2026-12-09T10:30'), '时刻')
+      assert.strictEqual(kinds('问：和室友的矛盾能缓和吗？'), '问')
     })
     check('示例同盘检查：题的本卦、动爻、起卦时刻和 SKILL 示例三样都同才报错', () => {
       const ex = PR.exampleBoard(fs.readFileSync(E.FILES.SKILL, 'utf8'))

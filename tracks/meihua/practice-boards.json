@@ -2,7 +2,7 @@
   "format": "pbb-meihua-boards/1",
   "note": "PBlossom Bench（PBB）梅花分项练习题的盘。按原书推出的盘和 PB 的公开结论；不含 PB 的三层分数、总分和结论正文。由 tools/export-boards.cjs 从 PB 源码生成。",
   "pbCommit": "fd7798e609e80396a6d173f4cac7a1d01dab4278",
-  "practiceSha": "e923ac6d0396",
+  "practiceSha": "fcec07e07c6c",
   "nearLineTolerance": 0.2,
   "hexNames": [
     "乾为天",

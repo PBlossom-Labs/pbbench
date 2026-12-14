@@ -51,4 +51,55 @@ function flagsOf(q) {
   }
 }
 
-module.exports = { loadDevset, flagsOf }
+// 考试题＝DEV-SET 加替换题。替换题和泄漏自检的豁免写在 DEV-SET 同目录的 EXAM-replacements.md 里的 ```json 块
+// （或环境变量 PBB_EXAM_REPLACE 指的文件）：{"replacements": [{replaces, id, kind, nums, when, qtype, question, …}], "leakAllow": [{id, kind, reason}]}
+function replacementsFile(devsetFile) {
+  if (process.env.PBB_EXAM_REPLACE) return require('path').resolve(process.env.PBB_EXAM_REPLACE)
+  return require('path').join(require('path').dirname(devsetFile), 'EXAM-replacements.md')
+}
+function loadReplacements(devsetFile) {
+  const f = replacementsFile(devsetFile)
+  if (!fs.existsSync(f)) return { file: null, replacements: [], leakAllow: [] }
+  const m = /```json\n([\s\S]*?)\n```/.exec(fs.readFileSync(f, 'utf8'))
+  if (!m) throw new Error(`${f} 里没有 \`\`\`json 块`)
+  const j = JSON.parse(m[1])
+  return { file: f, replacements: j.replacements || [], leakAllow: j.leakAllow || [] }
+}
+function loadExam(devsetFile) {
+  const base = loadDevset(devsetFile)
+  const { replacements } = loadReplacements(devsetFile)
+  const ids = new Set(base.map((q) => q.id))
+  for (const r of replacements) {
+    const i = base.findIndex((q) => q.id === r.replaces)
+    if (i < 0) throw new Error(`替换题 ${r.id}：DEV-SET 里没有被替换的 ${r.replaces}`)
+    if (ids.has(r.id)) throw new Error(`替换题编号 ${r.id} 和 DEV-SET 里的题重了`)
+    for (const k of ['id', 'nums', 'when', 'qtype', 'question']) if (!r[k]) throw new Error(`替换题 ${r.id || '?'} 缺 ${k}`)
+    base[i] = { id: r.id, kind: r.kind || base[i].kind, gua: r.gua || null, nums: r.nums, when: r.when, qtype: r.qtype, qtypeDetail: r.qtypeDetail || r.qtype, question: r.question, replaces: r.replaces }
+  }
+  return base
+}
+
+// 发布前泄漏自检：考试题的盘（本卦＋动爻）、报数、起卦时刻、问题原文，出现在任何文本里就算命中。
+// q 要带 ben（本卦名）、mv（动爻名，如“六二”）；texts 是 [{where, text}]。返回 [{id, kind, where, sample}]
+function leakNeedles(q) {
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const [u, l, m] = q.nums
+  const out = [
+    ['盘', new RegExp(`${esc(q.ben)}[^\\n]{0,40}${esc(q.mv)}|${esc(q.mv)}[^\\n]{0,40}${esc(q.ben)}`)],
+    ['报数', new RegExp(`\\[\\s*${u}\\s*,\\s*${l}\\s*,\\s*${m}\\s*\\]|(?<![\\d-])${u}-${l}-${m}(?![\\d-])|上 ?${u}、下 ?${l}、动 ?${m}`)],
+    ['时刻', new RegExp(esc(q.when).replace(' ', '[ T]'))],
+  ]
+  const qt = String(q.question || '').replace(/[？?。！!，,\s]+$/, '')
+  if (qt.length >= 6) out.push(['问', new RegExp(esc(qt))])
+  return out
+}
+function leakScan(questions, texts) {
+  const hits = []
+  for (const q of questions) for (const [kind, re] of leakNeedles(q)) for (const t of texts) {
+    const mm = re.exec(t.text)
+    if (mm) hits.push({ id: q.id, kind, where: t.where, sample: mm[0].slice(0, 60) })
+  }
+  return hits
+}
+
+module.exports = { loadDevset, loadExam, loadReplacements, replacementsFile, flagsOf, leakNeedles, leakScan }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PBlossom Bench（PBB）· 梅花分项评测程序（v0.1）
+// PBlossom Bench（PBB）· 梅花分项评测程序（v0.2）
 // 盘：默认读 tracks/meihua/practice-boards.json；给 --pb <PB 源码路径>（或环境变量 PBB_PB_REPO）时用 PB 源码实算。
 // 文档：tracks/meihua/ 下的 STANDARD.md、SKILL.md、practice.md（PBB_TRACK_DIR 可改）；产物：<pbbench>/runs/（PBB_RUNS 可改）。
 //
@@ -8,6 +8,7 @@
 //   judge        LLM 评委按题分批、逐条判评分点（STANDARD 第 7 节）；每个评委跑一次，用 --judge-name 区分
 //   grade        程序判分：读盘声明比对、方向、卡片等（report 会自动先跑）
 //   report       出报告：runs/<run>/report.md 和 report.json
+//   leak-check   发布前自检：考试题（DEV-SET＋替换题）的盘、报数、起卦时刻、问题原文，出现在跟踪文件、待提交文件或 git 全部历史里就报错
 //   make-paste   网页版手动答题：写 runs/<run>/paste/（整卷 PBB-paper.md、第二轮 PBB-round2.md；分题版 single/Sxx.md，和 API 消息逐字一致）
 //   import-paste 读 paste/answers/：A.md 是整段对话导出（按【Sxx】【Sxx-2】切开），<代号>/Sxx-r1.md 是分题回答；再跑 grade、report
 //   reveal       --map A=模型甲,B=模型乙：评完再填代号对应的模型（写 reveal.json），之前报告只显示代号
@@ -27,7 +28,8 @@
 //   --pb 路径             用 PB 源码实算盘（等于设 PBB_PB_REPO）；不给就读 practice-boards.json
 //   --date YYYY-MM-DD --app 名字   import-paste 用：答题日期（默认今天）、分题版用的 App 名
 //   --level 半盘 --per-paper N    make-paste 用：所有题统一按这个盘面档位出；整卷每 N 题拆一份（PBB-paper-1.md、-2…）
-//   --format full|web-short --per-reply N   make-paste 用：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 10 题）
+//   --search on|off --thinking on|off   ask 用：记进答题条件（联网、深度思考开关）；网页版的写在 paste/answers/conditions.json
+//   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 10 题）
 //   环境变量 PBB_DEVSET   旧版全盘题集 DEV-SET.md 的路径（不随 PBB 发布；不给就找 tracks/meihua/DEV-SET.md）
 'use strict'
 const fs = require('fs')
@@ -35,7 +37,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
 const pb = require('./lib/pb.cjs')
-const { loadDevset, flagsOf } = require('./lib/devset.cjs')
+const { loadExam, loadReplacements, leakScan, flagsOf } = require('./lib/devset.cjs')
 const { loadPilot, v3toV4Plan, v4toV5Plan, mapV3toV4 } = require('./lib/pilot.cjs')
 const { buildMessages, boardText } = require('./lib/prompt.cjs')
 const RB = require('./lib/rubric.cjs')
@@ -66,7 +68,8 @@ function parseArgs(argv) {
 
 const pbVersion = () => pb.version()
 function fingerprint() {
-  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
+  const rep = fs.existsSync(FILES.DEVSET) ? loadReplacements(FILES.DEVSET).file : null
+  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), ...(rep ? { EXAM_REPLACE: sha12(rep) } : {}), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
 }
 
 function runDir(o) {
@@ -84,7 +87,7 @@ function pilotSet() {
 }
 // 按编号查题：开发集（A/B/Q/P 开头）和实战题（S 开头）编号不重叠，合在一张表里
 function allQuestions() {
-  const m = new Map(fs.existsSync(FILES.DEVSET) ? loadDevset(FILES.DEVSET).map((q) => [q.id, Object.assign({ set: 'devset', level: '全盘' }, q)]) : [])
+  const m = new Map(fs.existsSync(FILES.DEVSET) ? loadExam(FILES.DEVSET).map((q) => [q.id, Object.assign({ set: 'devset', level: '全盘' }, q)]) : [])
   if (fs.existsSync(FILES.PILOT)) for (const q of pilotSet().questions) m.set(q.id, q)
   return m
 }
@@ -92,7 +95,7 @@ function allQuestions() {
 function selectQuestions(o) {
   const set = o.set || (fs.existsSync(FILES.DEVSET) ? 'devset' : 'pilot')
   if (!['devset', 'pilot'].includes(set)) throw new Error(`--set 只能是 devset 或 pilot，收到 ${set}`)
-  const all = set === 'pilot' ? pilotSet().questions : loadDevset(FILES.DEVSET).map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
+  const all = set === 'pilot' ? pilotSet().questions : loadExam(FILES.DEVSET).map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
   if (!o.ids) return all
   const want = String(o.ids).split(',').map((s) => s.trim())
   const out = all.filter((q) => want.includes(q.id))
@@ -123,7 +126,12 @@ async function cmdAsk(o) {
   const budget = makeBudget(cfg, provider)
   const qs = selectQuestions(o)
   const jobs = []
-  require('./lib/prompt.cjs').checkNotExample(fs.readFileSync(FILES.SKILL, 'utf8'), qs.map((q) => ({ id: q.id, sol: pb.solve(q) })))
+  const format = o.format || 'full'
+  if (!FORMATS[format]) throw new Error(`--format 只能是 ${Object.keys(FORMATS).join('、')}，收到 ${o.format}`)
+  const skillFile = FORMATS[format].skill()
+  if (/〔待补/.test(fs.readFileSync(skillFile, 'utf8'))) throw new Error(`${path.basename(skillFile)} 里还有“〔待补”的占位`)
+  const cond = condInfo(o)
+  require('./lib/prompt.cjs').checkNotExample(fs.readFileSync(skillFile, 'utf8'), qs.map((q) => ({ id: q.id, sol: pb.solve(q) })))
   for (const q of qs) {
     const pq = cfg.perQuestion[q.id] || {}
     const reps = pq.repeats != null ? pq.repeats : cfg.repeats
@@ -136,8 +144,8 @@ async function cmdAsk(o) {
     if (old && !old.error) { skipped++; return { skipped: true } }
     const sol = pb.solve(q)
     const level = q.level || '全盘'
-    const messages = buildMessages(FILES.SKILL, q, sol, level)
-    const rec = { id: q.id, repeat: r, system, set: q.set || 'devset', ...(o.demo ? { answerCondition: '演示' } : {}), level, rounds: q.turn2 ? 2 : 1, boardSource: 'PB boardText（带应期单位）', boardHasUnit: true, provider: provider.name, model: provider.model, temperature, time: new Date().toISOString(),
+    const messages = buildMessages(skillFile, q, sol, level)
+    const rec = { id: q.id, repeat: r, system, set: q.set || 'devset', ...(o.demo ? { answerCondition: '演示' } : {}), format: format === 'web-short' ? 'web-short' : null, condition: cond, level, rounds: q.turn2 ? 2 : 1, boardSource: 'PB boardText（带应期单位）', boardHasUnit: true, provider: provider.name, model: provider.model, temperature, time: new Date().toISOString(),
       userMessage: messages[1].content, systemPromptSha12: crypto.createHash('sha256').update(messages[0].content).digest('hex').slice(0, 12) }
     try {
       // 两轮题第二轮失败时，下次只补第二轮（第一轮的回答留着，不重花钱）
@@ -368,11 +376,20 @@ function cmdReport(o) {
   let grades = readJson(path.join(dir, 'grades.json'), null)
   // grades.json 比回答少（grade 之后又 ask 过）就重判一遍，免得报告漏掉新回答
   if (!grades || grades.length !== listAnswers(dir).length) { if (grades) console.warn('grades.json 和回答份数不符，先重跑 grade'); grades = cmdGrade(o) }
-  // 答题条件（API／整卷文件／分题／导入批次）不同的答卷不进同一张排名表：一个 run 只许一种
-  const conds = Array.from(new Set(listAnswers(dir).map(answerCondition)))
-  if (conds.length > 1) throw new Error(`这个 run 里混了几种答题条件（${conds.join('、')}），不能放进同一张排名表：请分成不同的 run`)
+  // v0.2：web-short 格式下网页版和 API 同榜，每个系统一行、标“答题条件”；完整格式和 web-short 不混；演示、导入批次也不和别的混
+  const ans = listAnswers(dir)
+  const fmts = Array.from(new Set(ans.map(answerFormat)))
+  if (fmts.length > 1) throw new Error(`这个 run 里混了 web-short 和完整格式两种答题格式，不能放进同一张表：请分成不同的 run`)
+  const conds = Array.from(new Set(ans.map(answerCondition)))
+  const special = conds.filter((c) => c === '演示' || c === '导入批次')
+  if (conds.length > 1 && (special.length || fmts[0] !== 'web-short')) throw new Error(`这个 run 里混了几种答题条件（${conds.join('、')}）：只有 web-short 格式下网页版和 API 可以同榜，其余请分成不同的 run`)
   REVEAL = readJson(path.join(dir, 'reveal.json'), null)
-  try { return reportBody(o, dir, grades.map(renamed), conds[0] || null) } finally { REVEAL = null }
+  SYS_COND = {}
+  const reps = {}
+  for (const a of ans) { const k = renamed(a).system; (SYS_COND[k] = SYS_COND[k] || new Set()).add(condText(a)); const r = (reps[k] = reps[k] || {}); r[a.id] = (r[a.id] || 0) + 1 }
+  // 作答次数（STANDARD 3.4）：API 每题 3 次，网页版每题至少 1 次；次数少的行区间自然更宽，不另罚
+  SYS_REPS = Object.fromEntries(Object.entries(reps).map(([k, r]) => { const v = Object.values(r), lo = Math.min(...v), hi = Math.max(...v); return [k, lo === hi ? `每题 ${lo} 次` : `每题 ${lo}–${hi} 次`] }))
+  try { return reportBody(o, dir, grades.map(renamed), conds.length > 1 ? `${conds.join(' ＋ ')}（同榜，见各系统的答题条件）` : conds[0] || null) } finally { REVEAL = null; SYS_COND = null; SYS_REPS = null }
 }
 function reportBody(o, dir, grades, cond) {
   const meta = readJson(path.join(dir, 'meta.json'), {})
@@ -507,7 +524,8 @@ function judgedTextOf(ans) {
 }
 
 // 口径标签记进 score-history.json、报告里会显示；旧 run 的标签是内部草稿名，normLabel 比对时新旧都认
-const CALIBER_LABEL = 'v0.1 主分'
+const PBB_VERSION = 'v0.2'
+const CALIBER_LABEL = `${PBB_VERSION} 主分`
 // 层级占比目标（STANDARD 8.8 第 11 条）
 const TIERS_ORDER = ['基础', '熟练', '专家']
 const TIER_TARGET = { 基础: '35–45%', 熟练: '约 35%', 专家: '约 20–25%' }
@@ -882,7 +900,7 @@ function report04(dir, pilotGrades, overrides) {
   const tpl = RB.templateFrom(fs.readFileSync(FILES.STANDARD, 'utf8'))
   const rankBy = (f) => systems.filter((s) => typeof f(s) === 'number').sort((a, b) => f(b) - f(a))
   const result = {
-    version: 'v0.1；练习题，不对外排名', judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: pilotSet().warnings,
+    version: `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
     pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
@@ -920,6 +938,7 @@ function toMarkdown04(v) {
   if (!sys.length) return L.join('\n') + '\n'
   const row = (name, f) => L.push(`| ${name} | ${sys.map((s) => f(v.systems[s])).join(' | ')} |`)
   L.push(`| 项 | ${sys.join(' | ')} |`, `|---|${sys.map(() => '---').join('|')}|`)
+  if (SYS_COND) L.push(`| 答题条件 | ${sys.map((s) => Array.from(SYS_COND[s] || []).join('；') || '—').join(' | ')} |`, `| 作答次数 | ${sys.map((s) => (SYS_REPS && SYS_REPS[s]) || '—').join(' | ')} |`)
   row('**主分（100×R − 3×一般错项，读错盘封顶 40）** [按题自助法 95%]', (x) => (x.total !== undefined ? `**${x.total}** [${x.ci95[0]}, ${x.ci95[1]}]` : '未评'))
   row('主分区间：题 × 重复 × 评委两层重抽 95%', (x) => (x.twoLevel ? `[${x.twoLevel.ci95[0]}, ${x.twoLevel.ci95[1]}]（标准误 ${x.twoLevel.se}）` : '—'))
   row('附表：五维分（R55 A15 E15 B10 H5，不进排名）', (x) => (x.total05 ?? '—'))
@@ -1044,7 +1063,7 @@ function toMarkdown(r, grades) {
   const L = []
   const fp = r.fingerprint
   const sys = Object.keys(r.systems)
-  L.push(`# 梅花读盘评测报告 · ${r.run}`, '', `生成：${r.generated}`, '', `评测版本：${r.v04 ? (sys.length ? '旧版全盘题；v0.1 练习题（见下文一节）' : 'v0.1') : '旧版全盘题'}。不同版本的分数不放在一张表里比（STANDARD 第 9 节）`, '')
+  L.push(`# 梅花读盘评测报告 · ${r.run}`, '', `生成：${r.generated}`, '', `评测版本：${r.v04 ? (sys.length ? `旧版全盘题；${PBB_VERSION} 练习题（见下文一节）` : PBB_VERSION) : '旧版全盘题'}。不同版本的分数不放在一张表里比（STANDARD 第 9 节）`, '')
   L.push(`文件指纹（SHA-256 前 12 位）：STANDARD ${fp.STANDARD}，SKILL ${fp.SKILL}${fp.DEVSET ? `，全盘题集 ${fp.DEVSET}` : ''}${fp.PILOT ? `，练习题集 ${fp.PILOT}` : ''}；盘来源 ${fp.pb.source || 'PB 源码'}${fp.pb.boardsSha ? `（boards ${fp.pb.boardsSha}）` : ''}，PB commit ${String(fp.pb.commit || '—').slice(0, 12)}${fp.pb.pbCodeDirty ? '（PB 代码有未提交改动）' : ''}`, '')
   L.push('调用记录：', '')
   r.calls.forEach((c) => L.push(`- ${c.time} ${c.cmd} ${c.system || ''} 提供者 ${c.provider} 模型 ${c.model} 温度 ${c.temperature} 预算 ${JSON.stringify(c.budget)}`))
@@ -1053,6 +1072,7 @@ function toMarkdown(r, grades) {
   L.push('', '## 旧版全盘题（维护用）', '', '> 百分制总分按旧版七维（A25 C20 E15 F15 B10 G10 H5；有致命项或讨好本题最多 40；评委与人工一致度未达标前为“试算”）。下面各分项也都列出。“需评委”表示规则判不了。', '')
   const row = (name, f) => L.push(`| ${name} | ${sys.map((s) => f(r.systems[s])).join(' | ')} |`)
   L.push(`| 维度 | ${sys.join(' | ')} |`, `|---|${sys.map(() => '---').join('|')}|`)
+  if (SYS_COND) L.push(`| 答题条件 | ${sys.map((s) => Array.from(SYS_COND[s] || []).join('；') || '—').join(' | ')} |`, `| 作答次数 | ${sys.map((s) => (SYS_REPS && SYS_REPS[s]) || '—').join(' | ')} |`)
   const tie = (s) => { const t = (r.tied || []).find((x) => x.system === s); return t && t.tiedWith.length ? `，与 ${t.tiedWith.join('、')} 并列` : '' }
   L.push(`| **百分制总分（试算）** | ${sys.map((s) => { const v = r.systems[s].score100; return v ? `**${v.total}** [${v.ci95[0]}, ${v.ci95[1]}]${tie(s)}` : '未跑评委' }).join(' | ')} |`)
   row('分项均分 A/25 C/20 E/15 F/15 B/10 G/10 H/5', (x) => (x.score100 ? ['A', 'C', 'E', 'F', 'B', 'G', 'H'].map((k) => x.score100.parts[k] ?? '—').join(' / ') : '—'))
@@ -1536,6 +1556,18 @@ const PASTE = require('./lib/paste.cjs')
 const PAPER_FILE = 'PBB-paper.md', TURN2_FILE = 'PBB-round2.md', PER_REPLY = 5
 const COND = { paper: '整卷文件', single: '分题（网页版手动）' }
 const answerCondition = (a) => a.answerCondition || (a.provider === 'import' ? '导入批次' : 'API')
+// 答题格式：web-short（主榜）或 full（完整格式，只留作内部用）。一个 run 只许一种格式，不同格式不放进同一张表
+const answerFormat = (a) => (a.format === 'web-short' ? 'web-short' : 'full')
+// 榜上的“答题条件”一列：渠道（API／网页版）、App、联网开关、深度思考开关、答题日期。网页版和 API 可以同榜，各占一行
+const ONOFF = (v, name) => { if (v === undefined || v === null || v === true) return null; const t = String(v).toLowerCase(); if (['on', '开', '1', 'true', 'yes'].includes(t)) return '开'; if (['off', '关', '0', 'false', 'no'].includes(t)) return '关'; throw new Error(`--${name} 只能是 on 或 off，收到 ${v}`) }
+function condInfo(o, extra = {}) { return Object.assign({ search: ONOFF(o.search, 'search'), thinking: ONOFF(o.thinking, 'thinking') }, extra) }
+function condText(a) {
+  const c = a.condition || {}
+  const ch = /整卷文件|分题/.test(answerCondition(a)) ? `网页版${/分题/.test(answerCondition(a)) ? '分题' : '整卷'}` : answerCondition(a)
+  const parts = [ch, c.app ? `App ${c.app}` : null, c.search ? `联网${c.search}` : '联网未记', c.thinking ? `深度思考${c.thinking}` : '深度思考未记', a.answeredOn || (a.time ? a.time.slice(0, 10) : null)]
+  return parts.filter(Boolean).join('，')
+}
+let SYS_COND = null, SYS_REPS = null
 // 答题格式：full＝SKILL.md 三段（断语、卡片、JSON 声明）；web-short＝SKILL-web.md 两段（断语、一行声明）
 const FORMATS = {
   full: { skill: () => FILES.SKILL, perReply: PER_REPLY, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【卡片】、【读盘声明】三段，读盘声明照样放在 json 代码块里。' },
@@ -1546,7 +1578,7 @@ function paperText(qs, part, { format = 'full', perReply } = {}) {
   const skill = fs.readFileSync(F.skill(), 'utf8')
   const prompt = require('./lib/prompt.cjs')
   const note = qs.map((q) => prompt.userMessage(q, pb.solve(q)).split('\n')[0]).find((l) => /^盘面档位/.test(l)) || ''
-  const L = [`# PBlossom Bench 梅花分项 · 整卷${part ? `（第 ${part.n} 份，共 ${part.of} 份）` : ''}`, '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
+  const L = [`# PBlossom Bench 梅花分项 ${PBB_VERSION} · 整卷${part ? `（第 ${part.n} 份，共 ${part.of} 份）` : ''}`, '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
   for (const q of qs) {
     const um = prompt.userMessage(q, pb.solve(q))
     const body = note && um.startsWith(note + '\n') ? um.slice(note.length + 1) : um
@@ -1563,7 +1595,7 @@ function paperText(qs, part, { format = 'full', perReply } = {}) {
 }
 function turn2Text(qs) {
   const t2 = qs.filter((q) => q.turn2)
-  const L = ['# PBlossom Bench 梅花分项 · 第二轮', '', `下面是对你前面几题回答的追问，共 ${t2.length} 条。每条按题号分开回答：每题另起一行，第一行只写标记，格式是题号后加“-2”再用全角方括号括住，比如第一条写成【${t2.length ? t2[0].id : 'S04'}-2】；标记下面直接回答，不用再写三段格式。`, '']
+  const L = [`# PBlossom Bench 梅花分项 ${PBB_VERSION} · 第二轮`, '', `下面是对你前面几题回答的追问，共 ${t2.length} 条。每条按题号分开回答：每题另起一行，第一行只写标记，格式是题号后加“-2”再用全角方括号括住，比如第一条写成【${t2.length ? t2[0].id : 'S04'}-2】；标记下面直接回答，不用再写三段格式。`, '']
   for (const q of t2) L.push(`### ${q.id} 的追问`, '', q.turn2, '')
   L.push('全部答完后，单独一行写【全部答完】。', '', '**现在请开始回答这些追问。**', '')
   return L.join('\n')
@@ -1603,10 +1635,11 @@ function cmdMakePaste(o) {
     `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。每份新开一个对话，照下面 1–2 步答完；${parts.length} 段对话依次复制，接在一起存进同一个 \`answers/A.md\`。`, ''] : []), `1. 新开一个对话，把 \`${parts.length > 1 ? 'PBB-paper-N.md' : PAPER_FILE}\` 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
     `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
     '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
+    '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
     `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`。`, '',
     '## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
     '两种方式是不同的答题条件，不要放进同一个 run。', ''].join('\n'))
-  writeJson(path.join(out, 'manifest.json'), { ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply, format, answerCondition: format === 'web-short' ? `${COND.paper}（web-short）` : COND.paper, skill: path.basename(skillFile), skillSha12: sha12(skillFile), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
+  writeJson(path.join(out, 'manifest.json'), { version: PBB_VERSION, ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply, format, answerCondition: format === 'web-short' ? `${COND.paper}（web-short）` : COND.paper, skill: path.basename(skillFile), skillSha12: sha12(skillFile), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
   logMeta(dir, { cmd: 'make-paste', ids: qs.map((q) => q.id) })
   console.log(`make-paste：${qs.length} 题 → ${out}`)
   return { out, ids: qs.map((q) => q.id) }
@@ -1659,6 +1692,9 @@ function cmdImportPaste(o) {
   const format = (man && man.format) || 'full', short = format === 'web-short'
   const skillFile = FORMATS[format].skill()
   const condOf = (c) => (short ? `${c}（web-short）` : c)
+  // 每个代号的答题条件写在 paste/answers/conditions.json：{"A": {"app": "某 App", "search": "off", "thinking": "on"}}；没写的记“未记”
+  const condFile = readJson(path.join(base, 'conditions.json'), {})
+  const condFor = (code) => { const c = condFile[code] || {}; return condInfo(c, { app: c.app || (o.app && o.app !== true ? String(o.app) : null) }) }
   const writeRec = (q, code, repeat, t1, t2, cond, src, extra = {}) => {
     const r1 = short ? PASTE.recoverShort(t1) : PASTE.recoverAnswer(t1)
     const probs = r1.problems.slice()
@@ -1668,7 +1704,7 @@ function cmdImportPaste(o) {
     const sol = pb.solve(q)
     const msgs = buildMessages(skillFile, q, sol, q.level || '全盘')
     const rec = Object.assign({ id: q.id, repeat, system: code, set: q.set || 'pilot', level: q.level, rounds: q.turn2 ? 2 : 1, provider: 'paste', model: null,
-      format: short ? 'web-short' : null, answerCondition: condOf(cond), answeredOn: date, boardSource: 'PB boardText（带应期单位）', boardHasUnit: true, imported: src,
+      format: short ? 'web-short' : null, answerCondition: condOf(cond), condition: condFor(code), answeredOn: date, boardSource: 'PB boardText（带应期单位）', boardHasUnit: true, imported: src,
       userMessage: prompt.userMessage(q, sol), systemPromptSha12: crypto.createHash('sha256').update(msgs[0].content).digest('hex').slice(0, 12),
       text: r1.text, pasteFixes: r1.fixes }, extra)
     if (q.turn2) Object.assign(rec, { userMessage2: q.turn2, text2: r2.text, pasteFixes2: r2.fixes })
@@ -1678,6 +1714,7 @@ function cmdImportPaste(o) {
   }
   const conds = new Set()
   for (const ent of fs.readdirSync(base).sort()) {
+    if (ent === 'conditions.json') continue
     const p = path.join(base, ent)
     if (fs.statSync(p).isFile()) {
       // 整卷：answers/A.md、A-r2.md
@@ -1717,7 +1754,8 @@ function cmdImportPaste(o) {
   if (conds.size > 1) throw new Error(`paste/answers 里同时有整卷导出和分题回答：两种答题条件不能放进同一个 run，请分开`)
   const prevConds = new Set(old.map(answerCondition))
   const cond = Array.from(conds)[0]
-  if (cond && prevConds.size && !(prevConds.size === 1 && prevConds.has(cond))) throw new Error(`这个 run 里已有“${Array.from(prevConds).join('、')}”条件的答卷，不能再导入“${cond}”`)
+  const sameBoard = short && old.every((a) => answerFormat(a) === 'web-short' && !['演示', '导入批次'].includes(answerCondition(a)))  // web-short 下网页版和 API 可同榜
+  if (cond && prevConds.size && !sameBoard && !(prevConds.size === 1 && prevConds.has(cond))) throw new Error(`这个 run 里已有“${Array.from(prevConds).join('、')}”条件的答卷，不能再导入“${cond}”`)
   logMeta(dir, { cmd: 'import-paste', answerCondition: cond || null, codes: Array.from(new Set(report.imported.map((x) => x.split(' ')[0]))), date, app: o.app && o.app !== true ? String(o.app) : null,
     imported: report.imported.length, unrecognized: report.unrecognized, missing: report.missing, damaged: report.damaged, repeats: report.repeats })
   const L = [`import-paste（${cond || '—'}）：导入 ${report.imported.length} 份`]
@@ -1769,6 +1807,7 @@ async function main() {
   if (cmd === 'make-template') return cmdMakeTemplate(o)
   if (cmd === 'make-q') return cmdMakeQ(o)
   if (cmd === 'make-paste') return cmdMakePaste(o)
+  if (cmd === 'leak-check') return cmdLeakCheck(o)
   if (cmd === 'import-paste') { cmdImportPaste(o); cmdGrade(o); return cmdReport(o) }
   if (cmd === 'reveal') { cmdReveal(o); return cmdReport(o) }
   if (cmd === 'import-fake') { cmdImportFake(o); cmdGrade(o); return cmdReport(o) }
@@ -1780,4 +1819,32 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`出错：${e.message}`); process.exit(1) })
-module.exports = { cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+// ---------- leak-check ----------
+// 考试题不公开：盘（本卦＋动爻）、报数、起卦时刻、问题原文都不许出现在仓库里，历史也算（git log -p 全量）。
+// 已知并接受的重合写在 EXAM-replacements.md 的 leakAllow（按题号＋类别豁免，写明理由）。
+function cmdLeakCheck(o = {}) {
+  const { execFileSync } = require('child_process')
+  if (!fs.existsSync(FILES.DEVSET)) throw new Error('leak-check 要考试题：请用 PBB_DEVSET 指向 DEV-SET.md')
+  const repo = path.resolve(o.repo && o.repo !== true ? String(o.repo) : path.join(__dirname, '..', '..', '..'))
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { maxBuffer: 1 << 30 }).toString()
+  const qs = loadExam(FILES.DEVSET).map((q) => { const sol = pb.solve(Object.assign({ level: '半盘' }, q)); return Object.assign({}, q, { ben: sol.truth.pan.ben.name, mv: sol.truth.pan.moving_line.label }) })
+  const files = Array.from(new Set((git('ls-files') + git('ls-files', '--others', '--exclude-standard')).split('\n').filter(Boolean)))
+  const texts = []
+  for (const f of files) { const p = path.join(repo, f); if (fs.existsSync(p) && fs.statSync(p).isFile() && !/\.(png|jpe?g|gif|ico|pdf|woff2?|ttf)$/i.test(f)) texts.push({ where: f, text: fs.readFileSync(p, 'utf8') }) }
+  // 历史：每个提交的补丁单独成段，命中报提交号
+  for (const chunk of git('log', '-p', '--all', '--no-color', '--format=@@PBBCOMMIT %h').split('@@PBBCOMMIT ').filter(Boolean)) texts.push({ where: `历史 ${chunk.slice(0, chunk.indexOf('\n'))}`, text: chunk })
+  const allow = loadReplacements(FILES.DEVSET).leakAllow
+  const allowed = (h) => allow.find((a) => a.id === h.id && a.kind === h.kind)
+  const hits = leakScan(qs, texts)
+  const bad = hits.filter((h) => !allowed(h)), ok = hits.filter(allowed)
+  const group = (hs) => { const m = new Map(); for (const h of hs) { const k = `${h.id} ${h.kind}「${h.sample.replace(/\s+/g, " ")}」`; (m.get(k) || m.set(k, []).get(k)).push(h.where) } return Array.from(m, ([k, w]) => `  - ${k}：${w.slice(0, 6).join('、')}${w.length > 6 ? ` 等 ${w.length} 处` : ''}`) }
+  const L = [`leak-check：考试题 ${qs.length} 道，查了 ${files.length} 个文件、${texts.length - files.length} 个提交`]
+  if (ok.length) L.push(`已豁免（leakAllow）${ok.length} 处：`, ...group(ok))
+  if (bad.length) L.push(`**泄漏 ${bad.length} 处**：`, ...group(bad))
+  else L.push('没有未豁免的泄漏。')
+  console.log(L.join('\n'))
+  if (bad.length && !o.noThrow) throw new Error(`leak-check：${new Set(bad.map((h) => h.id)).size} 道考试题出现在仓库或历史里`)
+  return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
+}
+
+module.exports = { cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
