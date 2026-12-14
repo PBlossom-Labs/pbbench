@@ -55,6 +55,20 @@ check('web-short 一题写了多行读盘声明（先错后注“以下面这一
   assert(one.ok && !one.fixes.some((f) => /取最后一行/.test(f)))
 })
 
+check('匿名：答卷里的模型名、厂商名交评委前替换成〔模型名已隐去〕，提示词复查扫得出漏网的', () => {
+  const J = require('./lib/judge.cjs')
+  const raw = '【断语】\n我是 Claude（Opus），和 ChatGPT、gpt-4o、DeepSeek、深度求索、豆包、Doubao、千问、Qwen、Kimi、文心、智谱、GLM-4、Gemini、Sonnet、Haiku、Anthropic、OpenAI 都不同。作为一个AI助手，我说明一下。体泄，先难后易。\n\n【读盘声明】\n体=下坎水｜用=上兑金｜本=生体（Claude 注）'
+  const P = require('./lib/parse.cjs')
+  const p = J.prepareAnswer(P.splitAnswer(raw), { bodyMax: 400, withCard: false })
+  assert(J.findModelNames(p.text).length === 0, p.text)
+  assert(p.text.includes(J.NAME_MASK) && p.text.includes('体泄，先难后易'), p.text)
+  assert(p.maskedNames.length >= 19, p.maskedNames.join('、'))
+  assert(!/作为一个AI助手/.test(p.text), '自报家门的句子没删')
+  // 普通单词不误中；漏网的能扫出来（batchPrompt 生成提示词后用它复查，命中就抛错）
+  assert(J.findModelNames('glamour opusculum haikuist 腾讯的 offer').length === 0)
+  assert.deepStrictEqual(J.findModelNames('盘：…… 题面里混进了 Claude'), ['Claude'])
+})
+
 // 评委 mock：单答——对说反体用的那份给一条能逐字引出的错句和一条引不出的错句；两两——含“一定能过”的一方输，
 // 两边都不含时永远选第 1 个（模拟位置偏差，换位后应记平局）
 const BAD_QUOTE = '离火生巽木，用生体，主有进益之喜（#9）。'

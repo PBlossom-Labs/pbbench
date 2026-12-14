@@ -290,11 +290,14 @@ function batchPrompt(bt, rctx) {
   const labeled = bt.answers.map((ans, i) => {
     const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
     const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
-    return { ans, label: String.fromCharCode(65 + i), text: judgedTextOf(ans), cutBody: p1.cutBody + (p2 ? p2.cutBody : 0), removed: p1.removedNameSentences.concat(p2 ? p2.removedNameSentences : []) }
+    return { ans, label: String.fromCharCode(65 + i), text: judgedTextOf(ans), cutBody: p1.cutBody + (p2 ? p2.cutBody : 0), removed: p1.removedNameSentences.concat(p2 ? p2.removedNameSentences : []), masked: p1.maskedNames.concat(p2 ? p2.maskedNames : []) }
   })
   let prompt = RB.rubricPrompt(rctx, q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
   // web-short 截到 400 字（v0.2.1）：评委提示词里那句截断说明跟着换，冻结模板本身不动
   if (bt.answers.length && bt.answers.every((a) => answerFormat(a) === 'web-short')) prompt = prompt.replace('每轮断语超过 600 字', `每轮断语超过 ${WEB_SHORT_BODY_MAX} 字`)
+  // 匿名复查：整份评委提示词（含盘、题面、评分点）里还有模型名或厂商名就停下，不发给评委
+  const left = J.findModelNames(prompt)
+  if (left.length) throw new Error(`${bt.id} 第 ${bt.no} 批：评委提示词里仍有模型名（${Array.from(new Set(left)).join('、')}），已停下；先查是哪段带进来的`)
   return { labeled, prompt, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])) }
 }
 
@@ -558,6 +561,13 @@ function answerLength(ans) {
 const RUBRIC_LIM = { bodyMax: 600, cardMax: 120, withDecl: false }
 const WEB_SHORT_BODY_MAX = 400
 const limOf = (ans) => (ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX, withCard: false }) : RUBRIC_LIM)
+// 交给评委前替换掉的模型名、厂商名（和 judgedTextOf 同一份文本）
+function maskedNamesOf(ans) {
+  if (!ans || ans.text === undefined) return []
+  const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
+  const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
+  return p1.maskedNames.concat(p2 ? p2.maskedNames : [])
+}
 function judgedTextOf(ans) {
   if (!ans || ans.text === undefined) return ''
   const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
@@ -578,7 +588,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const ansMap = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
   const rows = []
   let voided = 0, overLong = 0, notJudged = 0, truncVoided = 0
-  const truncList = [], overturned = [], confirmed = [], probOverturned = [], seasonDowngraded = []
+  const truncList = [], overturned = [], confirmed = [], probOverturned = [], seasonDowngraded = [], nameMasked = []
   const DC = require('./lib/datecheck.cjs')
   const solCache = new Map()
   const solOf = (id) => { if (!solCache.has(id)) solCache.set(id, pb.solve(qs.get(id))); return solCache.get(id) }
@@ -593,6 +603,8 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     const ans = ansMap.get(key) || {}
     // 8.8 第 2 条：引文按“交给评委的那份”核（每轮断语截到 600 字）；旧批次评委看的是全文，截断后才找不到的引文单独计数
     const cut = judgedTextOf(ans)
+    const mk = maskedNamesOf(ans)
+    if (mk.length) nameMasked.push(`${key}：${mk.length} 处（${Array.from(new Set(mk)).join('、')}）`)
     // 8.8 第 3 条：“可能出错”由程序查各轮断语末尾
     const disclaimer = RB.disclaimerOK([splitAnswer(ans.text || '').body, ans.text2 !== undefined ? splitAnswer(ans.text2).body : null])
     row.disclaimer = disclaimer
@@ -955,7 +967,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
@@ -1063,6 +1075,9 @@ function toMarkdown04(v) {
   if (v.templateCheck) L.push(`### 模板刷分卷检查`, '', `fake-template 主分 ${v.templateCheck.total}，目标 < 25：${v.templateCheck.pass ? '过' : '**没过**（评分点能被套话刷分）'}。`, '')
   L.push('### 读错盘（答卷这一层定）', '', `程序判了、或任一评委判了 STANDARD 5.1 四类（核对后仍在）就封顶 40，各评委分都按封顶算：${v.answerFatal.length} 份${v.answerFatal.length ? `（${v.answerFatal.join('；')}）` : ''}。`, '', `评委判“某日对体的生克说反”、程序拿盘表核对后推翻（答卷说法和盘表一致，不计）的：${v.overturned.length} 条。`)
   if (v.overturned.length) L.push('', ...v.overturned.map((x) => `- ${x}`))
+  const nm = v.nameMasked || []
+  L.push('', `匿名：答卷里的模型名、厂商名交给评委前替换成“〔模型名已隐去〕”的：${nm.length} 份、共 ${nm.reduce((a, x) => a + +(/：(\d+) 处/.exec(x) || [0, 0])[1], 0)} 处（评委提示词生成后另有复查，仍有命中就停下）。`)
+  if (nm.length) L.push('', ...nm.map((x) => `- ${x}`))
   const sd = v.seasonDowngraded || []
   L.push('', `评委判“月令五态说错”、程序拿盘上四令核对后五态一致（只是月建地支等写错），降为一般错项的：${sd.length} 条。`)
   if (sd.length) L.push('', ...sd.map((x) => `- ${x}`))

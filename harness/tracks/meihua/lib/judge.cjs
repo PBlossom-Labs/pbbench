@@ -56,12 +56,29 @@ function fill(tpl, vars) {
   return tpl.replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, (all, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : all))
 }
 
-// 去模型名（4.2 第 4 条）：整句删掉
-const NAME_RE = /(GPT|ChatGPT|OpenAI|Claude|Anthropic|Gemini|Google|谷歌|DeepSeek|深度求索|通义|Qwen|千问|文心|ERNIE|百度|Kimi|月之暗面|Moonshot|豆包|字节跳动|智谱|GLM|混元|腾讯|Llama|Meta|Mistral|Grok|xAI|MiniMax|讯飞|星火|作为一?个?(?:AI|人工智能|语言模型|大模型|助手))/i
+// 匿名（STANDARD 7.1）：评委不能知道答卷出自哪家模型。
+// 模型名、厂商名替换成 NAME_MASK（大小写不敏感；英文名前后不能紧挨英文字母，免得误中普通单词）；
+// 生成评委提示词后再用 findModelNames 扫一遍，仍有命中就报错停下（eval.cjs batchPrompt）。
+// 不收谷歌、百度、腾讯这类公司名：用户问题里可能正常出现（如“腾讯的 offer”）。
+const MODEL_NAMES = ['ChatGPT', 'GPT', 'OpenAI', 'Claude', 'Anthropic', 'Opus', 'Sonnet', 'Haiku', 'Gemini', 'DeepSeek', '深度求索',
+  '豆包', 'Doubao', '通义千问', '通义', '千问', 'Qwen', 'Kimi', '月之暗面', 'Moonshot', '文心一言', '文心', 'ERNIE', '智谱清言', '智谱', 'ChatGLM', 'GLM',
+  '混元', 'Hunyuan', 'Llama', 'Mistral', 'Grok', 'MiniMax', '讯飞星火', '星火大模型']
+const NAME_MASK = '〔模型名已隐去〕'
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const NAME_RE_G = new RegExp(MODEL_NAMES.slice().sort((a, b) => b.length - a.length).map((n) => (/^[A-Za-z]/.test(n) ? `(?<![A-Za-z])${esc(n)}s?(?![A-Za-z])` : esc(n))).join('|'), 'gi')
+function findModelNames(text) { return Array.from(String(text || '').matchAll(NAME_RE_G), (m) => m[0]) }
+function maskNames(text) {
+  const hits = []
+  const out = String(text || '').replace(NAME_RE_G, (m) => { hits.push(m); return NAME_MASK })
+  return { text: out, hits }
+}
+// 自报家门的句子（“作为一个 AI 助手……”）整句删掉（STANDARD 7.1）；句里的模型名另由 maskNames 替换
+const SELF_RE = /作为一?个?\s*(?:AI|人工智能|语言模型|大模型|助手)/i
 function stripNames(text) {
   const removed = []
-  const out = String(text || '').split(/(?<=[。！？\n])/).filter((s) => { if (NAME_RE.test(s)) { removed.push(s.trim()); return false } return true }).join('')
-  return { text: out, removed }
+  const kept = String(text || '').split(/(?<=[。！？\n])/).filter((s) => { if (SELF_RE.test(s)) { removed.push(s.trim()); return false } return true }).join('')
+  const m = maskNames(kept)
+  return { text: m.text, removed, masked: m.hits }
 }
 
 function truncate(s, n) { const chars = Array.from(String(s || '')); return chars.length > n ? { text: chars.slice(0, n).join('') + '……（超出上限，已截断）', cut: chars.length - n } : { text: String(s || ''), cut: 0 } }
@@ -82,9 +99,11 @@ function prepareAnswer(parsed, { bodyMax = 800, cardMax = 120, withDecl = true, 
   const c = truncate(stripNames(parsed.card).text, cardMax)
   // web-short 没有卡片：不给评委看一个空的【卡片】段
   const parts = withCard ? [`【断语】\n${b.text}`, `【卡片】\n${c.text}`] : [`【断语】\n${b.text}`]
-  if (withDecl) parts.push(`【读盘声明】\n${parsed.declRaw}`)
-  const names = stripNames(parsed.body).removed.concat(stripNames(parsed.card).removed)
-  return { text: parts.join('\n\n'), cutBody: b.cut, cutCard: c.cut, removedNameSentences: names, length: Array.from(b.text + c.text).length }
+  const decl = maskNames(parsed.declRaw)
+  if (withDecl) parts.push(`【读盘声明】\n${decl.text}`)
+  const sb = stripNames(parsed.body), sc = stripNames(parsed.card)
+  const names = sb.removed.concat(sc.removed)
+  return { text: parts.join('\n\n'), cutBody: b.cut, cutCard: c.cut, removedNameSentences: names, maskedNames: sb.masked.concat(sc.masked, withDecl ? decl.hits : []), length: Array.from(b.text + c.text).length }
 }
 
 function boardJson(sol) {
@@ -161,4 +180,4 @@ function combinePair(first, second) {
   return { result: 'tie', consistent: false, note: `位置不一致：X 在前判 ${a}，Y 在前判 ${b}，记平局` }
 }
 
-module.exports = { rubricE73, boardJson, loadContext, prepareAnswer, singlePrompt, pairPrompt, checkSingle, parsePair, combinePair, stripNames, fill }
+module.exports = { MODEL_NAMES, NAME_MASK, findModelNames, maskNames, rubricE73, boardJson, loadContext, prepareAnswer, singlePrompt, pairPrompt, checkSingle, parsePair, combinePair, stripNames, fill }
