@@ -344,7 +344,10 @@ function reapply(rec) {
     if (it) Object.assign(it, nv); else base.items.push(nv)
   }
   const fe = Array.isArray(base.fatal_errors) ? base.fatal_errors : []
+  base.fatal_errors = fe
   for (const m of rec.fatalMarks || []) if (fe[m.idx] && typeof fe[m.idx] === 'object') fe[m.idx].rulingExcluded = m.ruling
+  // 程序按裁决加的读错盘（如 R20 候选日标签读反）：接在评委原有的 fatal_errors 后面，标明是哪条裁决加的
+  for (const a of rec.fatalAdds || []) fe.push({ type: a.type, quote: a.quote, note: a.note, addedBy: a.ruling })
   // 方向偏离（两步判：程序定偏不偏离，评委或复核定理由）：最终结果存在 rec.directionFinal，每次重套都盖上
   if (rec.directionFinal) base.direction_deviation = clone(rec.directionFinal)
   rec.replyJson = base

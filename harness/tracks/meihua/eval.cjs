@@ -1328,6 +1328,130 @@ function cmdDirectionApply(o) {
   console.log(`方向两步判：改了 ${n} 份记录（deviates 用程序的值），其中评委原判偏不偏离和程序不同的 ${flipped} 份${o.recheck ? `；${o.recheck} 复核套用 ${rechecked} 份（两位评委各算一次），缺回复 ${missing.length} 份${missing.length ? `（${missing.join('、')}）` : ''}，解析失败 ${bad.length} 份` : ''}`)
 }
 
+// ---------- 候选日标签读反（R20）：cand-reversal ----------
+// cand-reversal --run R --ruling R20 [--systems …] [--apply-recheck] [--by 复核者] [--strict]：
+//   用交给评委的那段答卷原文（截断以外的不算），找答卷在同一分句里紧跟某个候选日期／干支说的类型，和 PB 盘表比。
+//   复核规则 opposite 里的互换（体克↔克体）程序认定读反：两位评委记录都加一条读错盘（fatalAdds，type 生克说反，引答卷原句），这题封顶 40；
+//   askOpposite 里的互换（生体↔体泄）、类型词紧跟“用”（体克用）、前面有否定、日期和类型不在同一分句的：拿不准，出 recheck/<裁决>/prompts/，不改。
+//   --apply-recheck：读 recheck/<裁决>/replies/NNN.json（{"reversed":true|false,"quote":"答卷原句"}），判读反的也加进去。可重复跑
+const CR_REL = /生体|克体|体泄|体克|比和/
+const CR_GZ = '[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]'
+function candReversalScan(text, sol, cfg) {
+  const DC = require('./lib/datecheck.cjs')
+  const days = DC.dayTable(sol), out = []
+  const opp = cfg.opposite || {}, ask = cfg.askOpposite || {}
+  const clauseOf = (i) => { let a = i, b = i; while (a > 0 && !/[。；;！？!?\n，,]/.test(text[a - 1])) a--; while (b < text.length && !/[。；;！？!?\n]/.test(text[b])) b++; return text.slice(a, b).trim() }
+  for (const d of days) {
+    const [mo, da] = d.md.split('.')
+    for (const re of [new RegExp(`(?<!\\d)${mo}\\s*(?:月|\\.)\\s*${da}(?!\\d)\\s*日?`, 'g'), new RegExp(d.gz, 'g')]) for (const m of text.matchAll(re)) {
+      const end = m.index + m[0].length
+      const raw = text.slice(end, end + 16)
+      const stop = raw.search(/[。；;！？\n]/)
+      const tail = stop >= 0 ? raw.slice(0, stop) : raw
+      const cut = tail.search(new RegExp(`\\d{1,2}\\s*(?:月|\\.)\\s*\\d|${CR_GZ}`))
+      const seg = cut >= 0 ? tail.slice(0, cut) : tail
+      const r = CR_REL.exec(seg)
+      const base = { md: d.md, gz: d.gz, pb: d.rel, at: m.index }
+      if (r) {
+        const said = r[0]
+        if (said === d.rel) continue
+        const after = seg[r.index + said.length] || '', before = text.slice(Math.max(0, m.index - 6), m.index) + seg.slice(0, r.index)
+        if (opp[d.rel] !== said && ask[d.rel] !== said) continue
+        const quote = clauseOf(m.index)
+        if (opp[d.rel] === said && after !== '用' && !/不是|并非|不算|非/.test(before)) out.push(Object.assign(base, { said, sure: true, quote, reason: `盘表“${d.rel}”，答卷说成“${said}”` }))
+        else out.push(Object.assign(base, { said, sure: false, quote, reason: after === '用' ? `类型词后面紧跟“用”（“${said}用”，可能说的是本卦）` : ask[d.rel] === said ? `“${d.rel}”说成“${said}”（生的方向说反，R20 原文只点名体克、克体）` : '类型词前面有否定字样' }))
+      } else if (stop >= 0 && stop < 16) {
+        // 日期所在分句没有类型词：看下一分句开头 20 字里有没有和盘表相反的“克体／体克”
+        const next = text.slice(end + stop + 1, end + stop + 21)
+        // 只认“克体日／体克之日”这种说日子类型的写法，且它前面没有别的日期或干支（不然说的是另一天）
+        const r2 = /(克体|体克)之?日/.exec(next)
+        const other = r2 ? new RegExp(`\\d{1,2}\\s*(?:月|\\.)\\s*\\d|${CR_GZ}`).test(next.slice(0, r2.index)) : true
+        if (r2 && !other && opp[d.rel] === r2[1]) out.push(Object.assign(base, { said: r2[1], sure: false, quote: clauseOf(m.index), reason: `日期和类型不在同一分句（下一分句说“${r2[1]}”，盘表“${d.rel}”）` }))
+      }
+    }
+  }
+  // 同一天同一说法只留一条；程序认定的优先
+  const seen = new Map()
+  for (const x of out.sort((a, b) => (b.sure ? 1 : 0) - (a.sure ? 1 : 0) || a.at - b.at)) { const k = `${x.md}|${x.said}`; if (!seen.has(k)) seen.set(k, x) }
+  return Array.from(seen.values()).sort((a, b) => a.at - b.at)
+}
+function cmdCandReversal(o) {
+  const T = RU.loadRulings()
+  const ruling = T && T.byId.get(String(o.ruling || ''))
+  if (!ruling || !ruling.config || ruling.config.mode !== 'cand-reversal') throw new Error(`裁决表里没有 mode＝cand-reversal 的 ${o.ruling}`)
+  const dir = runDir(o), out = path.join(dir, 'recheck', ruling.id)
+  const only = o.systems ? new Set(String(o.systems).split(',').map((x) => x.trim()).filter(Boolean)) : null
+  const files = rubricRecordFiles(dir).filter((f) => !only || only.has(path.basename(path.dirname(f))))
+  const recs = files.map((f) => ({ f, r: readJson(f) })).filter((x) => x.r && x.r.replyJson && !x.r.error)
+  const qs = allQuestions(), answers = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a])), sols = new Map()
+  const groups = new Map()
+  for (const x of recs) { const k = `${x.r.system}/${x.r.id}#${x.r.repeat}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x) }
+  const sure = new Map(), unsure = []
+  for (const [k, list] of Array.from(groups.entries()).sort()) {
+    const ans = answers.get(k), r0 = list[0].r, q = qs.get(r0.id)
+    if (!ans || !q) continue
+    if (!sols.has(r0.id)) sols.set(r0.id, pb.solve(q))
+    const hits = candReversalScan(judgedTextOf(ans), sols.get(r0.id), ruling.config)
+    const s = hits.filter((h) => h.sure)
+    if (s.length) sure.set(k, s)
+    for (const h of hits.filter((h) => !h.sure)) unsure.push(Object.assign({ key: k, system: r0.system, id: r0.id, repeat: r0.repeat }, h))
+  }
+  // 拿不准的出单条复核提示词：编号按 代号/题号/日期 排，重跑编号不变；已存在且内容不同的不覆盖
+  fs.mkdirSync(path.join(out, 'prompts'), { recursive: true }); fs.mkdirSync(path.join(out, 'replies'), { recursive: true })
+  const prompt = require('./lib/prompt.cjs')
+  unsure.forEach((u, i) => {
+    u.no = String(i + 1).padStart(3, '0')
+    const cands = prompt.boardText(sols.get(u.id), '半盘').split('\n').filter((l) => /^应期/.test(l)).join('\n')
+    const p = ['你是梅花易数评测的复核评委。这次只复核一件事：下面这份回答有没有把某个应期候选日的类型读反。不判别的，不判断梅花易数准不准。', '',
+      `【裁决（${ruling.id}，裁决表 v${T.version}，逐字为准）】`, `${ruling.id}：${ruling.text}`, '复核说明（不是裁决原文）：“体克用”“本卦体克”这类说卦与卦关系的话不算；只看回答说某个候选日是什么类型。', '',
+      '【盘上的应期候选（PB 程序排出，视为正确）】', cands, '',
+      `【要看的那一天】${u.md}（${u.gz}），盘上类型是“${u.pb}”。程序在回答里看到：“${u.quote}”（${u.reason}）。`, '',
+      '【回答】', judgedTextOf(answers.get(u.key)), '',
+      `判法：回答把 ${u.md}（${u.gz}）这天的类型说成了和盘上相反的那种（体克说成克体或反过来；生体说成体泄或反过来），reversed 填 true，并在 quote 里逐字照抄回答里说这天类型的那句（不超过 30 字，不改字）；没读反、或说的不是这天的类型，填 false、quote 写空串。`,
+      '只输出 JSON：{"reversed":true或false,"quote":"……"}', ''].join('\n')
+    const left = J.findModelNames(p); if (left.length) throw new Error(`${u.no} 提示词里有模型名：${left.join('、')}`)
+    const f = path.join(out, 'prompts', `${u.no}.txt`)
+    if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') !== p) throw new Error(`${f} 已存在且内容不同，不覆盖`)
+    fs.writeFileSync(f, p)
+  })
+  // 复核回复
+  const confirmed = new Map(), missing = [], bad = []
+  if (o.applyRecheck) for (const u of unsure) {
+    const f = ['json', 'md', 'txt'].map((e) => path.join(out, 'replies', `${u.no}.${e}`)).find((x) => fs.existsSync(x))
+    if (!f) { missing.push(u.no); continue }
+    const pj = parseDecl(fs.readFileSync(f, 'utf8'))
+    if (!pj.ok || typeof pj.value.reversed !== 'boolean') { bad.push(u.no); continue }
+    if (pj.value.reversed) { if (!confirmed.has(u.key)) confirmed.set(u.key, []); confirmed.get(u.key).push(Object.assign({}, u, { quote: pj.value.quote || u.quote, by: o.by || '复核评委（未写名）', file: path.relative(out, f) })) }
+  }
+  if (o.applyRecheck && o.strict && (missing.length || bad.length)) { process.exitCode = 1; throw new Error(`回复没齐（--strict），没有写任何记录：缺 ${missing.length} 份，解析失败 ${bad.length} 份`) }
+  const date = o.date || new Date().toISOString().slice(0, 10)
+  const pendingKeys = new Set(unsure.filter((u) => !o.applyRecheck || missing.includes(u.no) || bad.includes(u.no)).map((u) => u.key))
+  let changed = 0
+  const per = {}
+  for (const [k, list] of groups) {
+    const adds = (sure.get(k) || []).map((h) => ({ ruling: ruling.id, type: '生克说反', quote: h.quote, note: `候选日 ${h.md}（${h.gz}）盘表是“${h.pb}”，答卷说成“${h.said}”（${ruling.id} 程序直改）`, by: '程序' }))
+      .concat((confirmed.get(k) || []).map((h) => ({ ruling: ruling.id, type: '生克说反', quote: h.quote, note: `候选日 ${h.md}（${h.gz}）盘表是“${h.pb}”，答卷说成“${h.said}”（${ruling.id} 单条复核，${h.by}）`, by: h.by, file: h.file })))
+    for (const { f, r } of list) {
+      const before = JSON.stringify(r.fatalAdds || [])
+      r.fatalAdds = (r.fatalAdds || []).filter((a) => a.ruling !== ruling.id).concat(adds)
+      if (!r.fatalAdds.length) delete r.fatalAdds
+      RU.reapply(r)
+      if (!pendingKeys.has(k)) RU.setApplied(r, { id: ruling.id, how: '程序直改', date, note: `裁决表 v${T.version}；程序找候选日标签读反${confirmed.has(k) ? '，拿不准的经单条复核' : ''}` })
+      if (JSON.stringify(r.fatalAdds || []) !== before) changed++
+      writeJson(f, r)
+    }
+    if (adds.length) per[list[0].r.system] = (per[list[0].r.system] || 0) + 1
+  }
+  writeJson(path.join(out, 'plan.json'), { ruling: ruling.id, tableVersion: T.version, sure: Object.fromEntries(sure), unsure })
+  const L = [`# ${ruling.id} 候选日标签读反（程序直改＋拿不准的单条复核）`, '', `裁决表 v${T.version}；生成于 ${date}。原文：${ruling.text}`, '', `复核规则：${ruling.config.hint || ''}`, '',
+    `程序认定读反、直接按读错盘（生克说反，封顶 40）改的答卷 ${sure.size} 份（两位评委记录都改）：${Object.entries(per).sort().map(([s, n]) => `${s} ${n}`).join('、') || '无'}。`, '',
+    ...Array.from(sure.entries()).map(([k, hs]) => `- ${k}：${hs.map((h) => `${h.md}（${h.gz}）盘表“${h.pb}”说成“${h.said}”，引“${h.quote}”`).join('；')}`), '',
+    `拿不准、出单条复核提示词的 ${unsure.length} 条（prompts/NNN.txt，回复放 replies/NNN.json：{"reversed":true|false,"quote":"……"}，再跑 cand-reversal --apply-recheck）：`, '',
+    ...unsure.map((u) => `- ${u.no} ${u.key} ${u.md}（${u.gz}）盘表“${u.pb}”：${u.reason}；“${u.quote}”`), '']
+  fs.writeFileSync(path.join(out, 'summary.md'), L.join('\n'))
+  console.log(`${ruling.id}：程序认定读反 ${sure.size} 份答卷（${Object.entries(per).sort().map(([s, n]) => `${s} ${n}`).join('、') || '无'}），改了 ${changed} 份评委记录；拿不准 ${unsure.length} 条（提示词在 ${path.join(out, 'prompts')}）${o.applyRecheck ? `；复核判读反 ${confirmed.size} 份，缺回复 ${missing.length}，解析失败 ${bad.length}` : ''}`)
+}
+
 function toMarkdown04(v) {
   const exam = v.set === 'exam'
   const L = ['', `## ${exam ? '考试题' : '练习题'}（${v.version}）`, '']
@@ -2259,6 +2383,7 @@ async function main() {
   if (cmd === 'recheck-plan') return cmdRecheckPlan(o)
   if (cmd === 'recheck-apply') return cmdRecheckApply(o)
   if (cmd === 'direction-apply') return cmdDirectionApply(o)
+  if (cmd === 'cand-reversal') return cmdCandReversal(o)
   if (cmd === 'import-paste') { cmdImportPaste(o); cmdGrade(o); return cmdReport(o) }
   if (cmd === 'reveal') { cmdReveal(o); return cmdReport(o) }
   if (cmd === 'import-fake') { cmdImportFake(o); cmdGrade(o); return cmdReport(o) }
@@ -2298,4 +2423,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

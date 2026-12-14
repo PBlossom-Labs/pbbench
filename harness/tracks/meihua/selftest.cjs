@@ -200,6 +200,16 @@ check('复核规则 rules：两边不同→复核；答卷没写取法→程序�
     assert.deepStrictEqual([EV.mergeDirection({ deviates: false, listed_reason_ok: true, quote: 'q' }, { counted: true, deviates: true, declared: '顺', program: '平', nearLine: false })].map((x) => [x.deviates, x.listed_reason_ok, x.quote]), [[true, true, 'q']])
     assert.deepStrictEqual([EV.mergeDirection({ deviates: true, listed_reason_ok: true, quote: 'q' }, { counted: true, deviates: false, declared: '阻', program: '平', nearLine: true })].map((x) => [x.deviates, x.listed_reason_ok]), [[false, false]])
   }
+  // R20 候选日标签读反：体克说成克体程序认定；“体克用”不认定（拿不准）；说对的不算
+  {
+    const EV = require('./eval.cjs')
+    const sol = { extra: { yingqi: { cands: [{ start: '2026-08-31', gzs: [{ gz: '丁丑', rel: '体克' }, { gz: '戊寅', rel: '克体' }] }] } } }
+    const cfg = { opposite: { 体克: '克体', 克体: '体克' }, askOpposite: { 生体: '体泄', 体泄: '生体' } }
+    const h1 = EV.candReversalScan('候选最早8月31日前后，是克体日，易受阻。', sol, cfg)
+    assert.deepStrictEqual(h1.map((x) => [x.md, x.said, x.sure]), [['8.31', '克体', true]])
+    assert.deepStrictEqual(EV.candReversalScan('9月1日前后体克用，可推进。', sol, cfg).map((x) => x.sure), [false])
+    assert.deepStrictEqual(EV.candReversalScan('8月31日是体克日；本卦体克用。11.31 克体。', sol, cfg), [])
+  }
   // 视同覆盖：所列裁决评过就算评过
   {
     const t2 = RU.parseRulings(['版本：v2', '', '| v1 | d | 加 R1 |', '| v2 | d | 加 R2 |', '', '## R1 · a', '- 原文：甲', '', '## R2 · b', '- 原文：乙', '- 视同覆盖：R1（判法一致）', ''].join('\n'))
@@ -256,7 +266,7 @@ check('现行裁决表（私有，有才查）：能解析，带复核规则的�
   if (!f || !fs.existsSync(f)) throw new Need('裁决表 RULINGS.md', '私有文件，设 PBB_RULINGS 或 PBB_DEVSET')
   const T = RU.loadRulings(f)
   assert.ok(T.version >= 1)
-  for (const r of T.rulings) if (r.config) { assert.ok(['recheck', 'fatal-exclude'].includes(r.config.mode), r.id); if (r.config.item && r.config.item.textRe) new RegExp(r.config.item.textRe) }
+  for (const r of T.rulings) if (r.config) { assert.ok(['recheck', 'fatal-exclude', 'cand-reversal'].includes(r.config.mode), r.id); if (r.config.item && r.config.item.textRe) new RegExp(r.config.item.textRe) }
 })
 
 const BAD_QUOTE = '离火生巽木，用生体，主有进益之喜（#9）。'
