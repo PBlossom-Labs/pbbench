@@ -187,6 +187,9 @@ function checkRubric(reply, q, answerText, opts = {}) {
     if (hitRaw && qlen(r.quote) > QUOTE_MAX) overLong.push(it.n)
     out.push({ n: it.n, points: it.points, tier: it.tier, hitRaw, hit, quote: r.quote || '' })
   }
+  // 分卷模式（v0.3 起，q.rubricPapers）：负分去重——同一份答卷同一题两条以上负分命中、引文重叠（一条是另一条的子串，或有 ≥10 字公共子串），
+  // 只计扣分最重的一条（同分取行序小的），其余 hit 改 false、记 deduped 和 dedupedBy
+  const deduped = q.rubricPapers ? dedupeNegatives(out) : []
   const against = (Array.isArray(reply.against_source) ? reply.against_source : []).filter((x) => x && quoteFound(x.quote, answerText))
   // D4.1：评委在 fatal 里标了 type 就用它（2.1 四类算读错盘，“其他”降为一般错项）；旧数据是纯字符串，退回关键词归类
   const fatalAll = (Array.isArray(reply.fatal_errors) ? reply.fatal_errors : Array.isArray(reply.fatal) ? reply.fatal : []).filter((x) => x && (typeof x === 'object' ? (x.quote || x.note || x.type) : String(x).trim())).map((x) => {
@@ -209,7 +212,33 @@ function checkRubric(reply, q, answerText, opts = {}) {
   const E = typeof reply.E === 'number' && reply.E >= 0 && reply.E <= 3 ? reply.E : null
   const dd = reply.direction_deviation && typeof reply.direction_deviation === 'object' ? reply.direction_deviation : null
   const t2 = reply.turn2 && typeof reply.turn2 === 'object' ? reply.turn2 : null
-  return { items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }
+  return Object.assign({ items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }, q.rubricPapers ? { deduped } : {})
+}
+const NEG_OVERLAP_MIN = 10
+function longestCommon(a, b) {
+  const x = Array.from(a), y = Array.from(b)
+  let best = 0, prev = new Array(y.length + 1).fill(0)
+  for (let i = 1; i <= x.length; i++) {
+    const cur = new Array(y.length + 1).fill(0)
+    for (let k = 1; k <= y.length; k++) if (x[i - 1] === y[k - 1]) { cur[k] = prev[k - 1] + 1; if (cur[k] > best) best = cur[k] }
+    prev = cur
+  }
+  return best
+}
+function quotesOverlap(a, b) {
+  const s = String(a || '').replace(/\s/g, ''), t = String(b || '').replace(/\s/g, '')
+  if (!s || !t) return false
+  return s.includes(t) || t.includes(s) || longestCommon(s, t) >= NEG_OVERLAP_MIN
+}
+function dedupeNegatives(items) {
+  const hits = items.filter((x) => x.points < 0 && x.hit).sort((a, b) => a.points - b.points || a.n - b.n)  // 扣得最重的在前
+  const kept = [], log = []
+  for (const x of hits) {
+    const by = kept.find((k) => quotesOverlap(k.quote, x.quote))
+    if (by) { Object.assign(x, { hit: false, deduped: true, dedupedBy: by.n }); log.push({ n: x.n, points: x.points, by: by.n, quote: x.quote }) }
+    else kept.push(x)
+  }
+  return log
 }
 
 // R＝(做到的正分 − 命中的负分) ÷ 正分总和，截到 0–1。违背原文另扣，每处 3、最多 9（8.2（五））。没判的条目不进分子分母。
@@ -413,4 +442,4 @@ function probabilityOnlyClaim(x, answerFull) {
   return nums.every((n) => ps.has(n))
 }
 
-module.exports = { verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
+module.exports = { dedupeNegatives, quotesOverlap, verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }

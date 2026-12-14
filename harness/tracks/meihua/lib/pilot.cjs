@@ -32,18 +32,30 @@ function loadPilot(file, { idRe = 'S\\d\\d', set = 'pilot' } = {}) {
   // 每题一个“## Sxx　标题”小节，到下一个 ## 为止
   const secs = text.split(/\n(?=## )/)
   for (const sec of secs) {
-    const h = new RegExp(`^## (${idRe})[\\s　]+(.+)$`, 'm').exec(sec)
+    // v0.3 评分点的题号带卷版本前缀（“## V3-A01　…”）：前缀去掉后和考试题对，原样记在 rubricId
+    const h = new RegExp(`^## ((?:V\\d+-)?(${idRe}))[\\s　]+(.+)$`, 'm').exec(sec)
     if (!h) continue
-    const id = h[1]
-    const q = { id, title: h[2].trim(), set, items: [], warnings: [] }
+    const id = h[2]
+    const q = { id, rubricId: h[1], title: h[3].trim(), set, items: [], warnings: [] }
     // 考试题：“**评委另知**：…”一行只给评委（PB 档次、贴线、本题特别说明）
     const jn = /^\*\*评委另知\*\*：(.+)$/m.exec(sec)
     if (jn) q.judgeNote = jn[1].trim()
-    const meta = /^- 盘：(全盘|半盘|裸盘)，(一轮|两轮)；报数 (\d+-\d+-\d+)/m.exec(sec)
-    if (!meta) throw new Error(`${id} 找不到“- 盘：半盘，一轮；报数 …”一行`)
-    q.level = meta[1]
-    q.rounds = meta[2] === '两轮' ? 2 : 1
-    q.nums = meta[3].split('-').map(Number)
+    // v0.3 分卷：评分点表上方另有“**评分说明（…）**：…”这类只给评委的段，原样记下（只在分卷模式下进评委提示词）
+    const pre = sec.split(/^\*\*评分点\*\*/m)[0]
+    q.judgeExtras = Array.from(pre.matchAll(/^\*\*((?!评委另知|问|盘面)[^*\n]+)\*\*：(.+)$/gm)).map((m) => ({ label: m[1].trim(), text: m[2].trim() }))
+    // 盘、轮数、报数：旧写法“- 盘：半盘，一轮；报数 7-12-22”；v0.3 还有“时间起卦 12-20-20”“PB 收到 35-42-42”，
+    // 以及第 3 卷的“- 起卦方式：…；PB 实际收到的数 7-12-22”（档位从“**盘面（半盘…）**”取，轮数看有没有“第二轮（固定）”）。
+    // 一行里有“PB（实际）收到（的数）”就取它后面的数，否则取第一个 n-n-n
+    const metaLine = /^- 盘：(全盘|半盘|裸盘)，(一轮|两轮)；(.*)$/m.exec(sec)
+    const wayLine = metaLine ? null : /^- 起卦方式：(.*)$/m.exec(sec)
+    const numsOf = (l) => { const m = /PB\s*(?:实际)?收到(?:的数)?\s*(\d+-\d+-\d+)/.exec(l) || /(\d+-\d+-\d+)/.exec(l); return m ? m[1] : null }
+    const boardLv = /\*\*盘面（(全盘|半盘|裸盘)/.exec(sec)
+    const level = metaLine ? metaLine[1] : boardLv && boardLv[1]
+    const numStr = numsOf(metaLine ? metaLine[3] : wayLine ? wayLine[1] : '')
+    if (!level || !numStr) throw new Error(`${id} 找不到“- 盘：半盘，一轮；报数 …”一行（或“- 起卦方式：…PB 实际收到的数 …”＋“**盘面（半盘）**”）`)
+    q.level = level
+    q.rounds = metaLine ? (metaLine[2] === '两轮' ? 2 : 1) : (/第二轮（固定）/.test(sec) ? 2 : 1)
+    q.nums = numStr.split('-').map(Number)
     // 问：**问**： 之后的引用块
     const ask = sec.split('**问**：')[1]
     if (!ask) throw new Error(`${id} 找不到“**问**：”`)

@@ -39,6 +39,9 @@
 //   环境变量 PBB_RULINGS   裁决表 RULINGS.md（不随 PBB 发布；不给就找 DEV-SET 同目录的 RULINGS.md）
 //                         有它时 judge、render 给考试题的评委提示词自动加现行裁决口径段；--rulings off 不加（重现旧批次用）
 //   环境变量 PBB_EXAM_RUBRIC   考试题评分点（不随 PBB 发布；不给就找 DEV-SET 同目录的 EXAM-v0.1.md）；有它时考试题按评分点走逐条评委，报告出“考试题”主分
+//                             v0.3 起可给多个文件（逗号或冒号分隔）或一个目录；分卷时每卷卷首口径放进该卷评委提示词（【评分点】之前）
+//   环境变量 PBB_THRESHOLDS 或 report --thresholds <路径>   预注册阈值文件：报告按它报读错盘率、声明合格率、主分（清单类／判断类，评委分开）
+//   render --format web-short   渲染网页短格式答卷的评委提示词；答卷文件名也认考试题（A01-x.md、V3-A01-x.md）
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -62,8 +65,25 @@ const DOCS = PATHS.trackDir('meihua')
 // 练习题集文件名：PBB_PRACTICE 指定，否则按 practice.md、PRACTICE.md、PILOT-S.md 的顺序找
 const practiceFile = () => process.env.PBB_PRACTICE ? path.resolve(process.env.PBB_PRACTICE) : (['practice.md', 'PRACTICE.md', 'PILOT-S.md'].map((f) => path.join(DOCS, f)).find((f) => fs.existsSync(f)) || path.join(DOCS, 'practice.md'))
 const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), SKILL_WEB: process.env.PBB_SKILL_WEB ? path.resolve(process.env.PBB_SKILL_WEB) : path.join(DOCS, 'SKILL-web.md'), DEVSET: process.env.PBB_DEVSET ? path.resolve(process.env.PBB_DEVSET) : path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
-// 考试题评分点（不公开，和 DEV-SET 放一起）：PBB_EXAM_RUBRIC 指定，不给就找 DEV-SET 同目录的 EXAM-v0.1.md
-FILES.EXAM_RUBRIC = process.env.PBB_EXAM_RUBRIC ? path.resolve(process.env.PBB_EXAM_RUBRIC) : path.join(path.dirname(FILES.DEVSET), 'EXAM-v0.1.md')
+// 考试题评分点（不公开，和 DEV-SET 放一起）：PBB_EXAM_RUBRIC 指定，不给就找 DEV-SET 同目录的 EXAM-v0.1.md。
+// v0.3 起可给多个文件（逗号或冒号分隔），也可给目录（读目录里含“## 题号”小节的 .md，按文件名排序；DECISIONS.md 这类没有题的不读）。
+// FILES.EXAM_RUBRICS 是全部文件；FILES.EXAM_RUBRIC 留第一个，旧代码按单文件用的地方不变
+function examRubricFiles(spec) {
+  if (!spec) return [path.join(path.dirname(FILES.DEVSET), 'EXAM-v0.1.md')]
+  const out = []
+  for (const part of String(spec).split(/[,:]/).map((x) => x.trim()).filter(Boolean)) {
+    const p = path.resolve(part)
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) out.push(...fs.readdirSync(p).filter((f) => /\.md$/.test(f) && /^## (?:V\d+-)?[A-Z]\d\d[\s　]/m.test(fs.readFileSync(path.join(p, f), 'utf8'))).sort().map((f) => path.join(p, f)))
+    else out.push(p)
+  }
+  return out
+}
+FILES.EXAM_RUBRICS = examRubricFiles(process.env.PBB_EXAM_RUBRIC)
+// 分卷评分点（给了几个文件或一个目录）：卷首口径进评委提示词
+FILES.EXAM_RUBRIC_PAPERS = !!process.env.PBB_EXAM_RUBRIC && (FILES.EXAM_RUBRICS.length > 1 || process.env.PBB_EXAM_RUBRIC.split(/[,:]/).some((x) => x.trim() && fs.existsSync(x.trim()) && fs.statSync(x.trim()).isDirectory()))
+FILES.EXAM_RUBRIC = FILES.EXAM_RUBRICS[0]
+const hasExamRubric = () => FILES.EXAM_RUBRICS.length > 0 && FILES.EXAM_RUBRICS.every((f) => fs.existsSync(f))
+const examRubricNames = () => FILES.EXAM_RUBRICS.map((f) => path.basename(f)).join('、')
 
 function parseArgs(argv) {
   const o = { _: [] }
@@ -80,7 +100,7 @@ function parseArgs(argv) {
 const pbVersion = () => pb.version()
 function fingerprint() {
   const rep = fs.existsSync(FILES.DEVSET) ? loadReplacements(FILES.DEVSET).file : null
-  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), ...(rep ? { EXAM_REPLACE: sha12(rep) } : {}), ...(fs.existsSync(FILES.EXAM_RUBRIC) ? { EXAM_RUBRIC: sha12(FILES.EXAM_RUBRIC) } : {}), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
+  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), ...(rep ? { EXAM_REPLACE: sha12(rep) } : {}), ...(hasExamRubric() ? { EXAM_RUBRIC: FILES.EXAM_RUBRICS.length === 1 ? sha12(FILES.EXAM_RUBRIC) : FILES.EXAM_RUBRICS.map((f) => `${path.basename(f)}=${sha12(f)}`).join(',') } : {}), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
 }
 
 function runDir(o) {
@@ -102,9 +122,32 @@ const isRubricSet = (s) => RUBRIC_SETS.has(s)
 // 考试题＝DEV-SET＋替换题；有考试题评分点（EXAM-v0.1.md）就并进来，set 记 exam、半盘，评委按评分点评。
 // 评分点文件里的题号、报数、问题必须和考试题一一对上，对不上就报错（附录里换下的题是 ### 标题，不读）
 let EXAM_RUBRIC = null
+// 每卷卷首（第一个“---”或第一道题之前）的口径段：去掉标题、作者与来源说明（写定、只读了）、“盘面…照抄”这类出处行，
+// 其余原样给评委，放在评分点之前（batchPrompt）。v0.1 的单文件没有这段时为空
+function paperCaliber(text) {
+  const head = String(text).split(/\n(?:---\s*\n|## )/)[0]
+  return head.split('\n').filter((l) => /^>/.test(l)).map((l) => l.replace(/^>\s?/, ''))
+    .filter((l) => l.trim() && !/写定|只读了/.test(l) && !/^\*{0,2}盘面[、，]/.test(l)).join('\n').trim()
+}
 function examRubric() {
-  if (!fs.existsSync(FILES.EXAM_RUBRIC)) return null
-  if (!EXAM_RUBRIC) EXAM_RUBRIC = loadPilot(FILES.EXAM_RUBRIC, { idRe: '[ABQP]\\d\\d', set: 'exam' })
+  if (!hasExamRubric()) return null
+  if (!EXAM_RUBRIC) {
+    const all = { questions: [], warnings: [], files: [] }
+    const multi = FILES.EXAM_RUBRICS.length > 1
+    for (const f of FILES.EXAM_RUBRICS) {
+      const r = loadPilot(f, { idRe: '[ABCQP]\\d\\d', set: 'exam' })
+      // 只有分卷的评分点（多个文件或给目录，v0.3 起）才把卷首口径放进评委提示词；v0.1 单文件的卷首是出卷记录（含 PB 分数等），
+      // 冻结的 v0.2.1 评委提示词也没有这段，不加
+      const caliber = FILES.EXAM_RUBRIC_PAPERS ? paperCaliber(fs.readFileSync(f, 'utf8')) : ''
+      for (const q of r.questions) {
+        if (all.questions.find((x) => x.id === q.id)) throw new Error(`考试题评分点：${q.id} 在两个文件里都有（${path.basename(f)}）`)
+        all.questions.push(Object.assign(q, { rubricFile: path.basename(f), paperCaliber: caliber || null }))
+      }
+      all.warnings.push(...r.warnings.map((w) => (multi ? `${path.basename(f)} ${w}` : w)))
+      all.files.push({ file: path.basename(f), sha12: sha12(f), questions: r.questions.length, caliberChars: caliber.length })
+    }
+    EXAM_RUBRIC = all
+  }
   return EXAM_RUBRIC
 }
 function examQuestions() {
@@ -119,10 +162,10 @@ function examQuestions() {
     if (r.nums.join('-') !== q.nums.join('-')) bad.push(`${q.id} 报数：评分点 ${r.nums.join('-')}，考试题 ${q.nums.join('-')}`)
     if (r.when !== q.when) bad.push(`${q.id} 起卦时刻：评分点 ${r.when}，考试题 ${q.when}`)
     if (r.question.trim() !== String(q.question).trim()) bad.push(`${q.id} 问题：评分点「${r.question}」，考试题「${q.question}」`)
-    return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, boardRaw: r.boardRaw, warnings: r.warnings })
+    return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, judgeExtras: r.judgeExtras || [], ...(FILES.EXAM_RUBRIC_PAPERS ? { rubricPapers: true } : {}), boardRaw: r.boardRaw, warnings: r.warnings, rubricId: r.rubricId || r.id, rubricFile: r.rubricFile, paperCaliber: r.paperCaliber || null })
   })
   for (const id of rm.keys()) if (!base.find((q) => q.id === id)) bad.push(`评分点里的 ${id} 不在考试题里`)
-  if (bad.length) throw new Error(`考试题评分点（${path.basename(FILES.EXAM_RUBRIC)}）和考试题对不上：\n${bad.join('\n')}`)
+  if (bad.length) throw new Error(`考试题评分点（${examRubricNames()}）和考试题对不上：\n${bad.join('\n')}`)
   return out
 }
 // 按编号查题：开发集（A/B/Q/P 开头）和实战题（S 开头）编号不重叠，合在一张表里
@@ -325,9 +368,25 @@ function batchPrompt(bt, rctx, opts = {}) {
     const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
     return { ans, label: String.fromCharCode(65 + i), text: judgedTextOf(ans), cutBody: p1.cutBody + (p2 ? p2.cutBody : 0), removed: p1.removedNameSentences.concat(p2 ? p2.removedNameSentences : []), masked: p1.maskedNames.concat(p2 ? p2.maskedNames : []) }
   })
-  let prompt = RB.rubricPrompt(rctx, q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
+  // 分卷模式（v0.3 起）：评委另知不接在盘面后，改放【评分点】之前的【本题评委另知】（见下）；单文件（v0.1/v0.2.1）照旧，提示词不变
+  const paperMode = FILES.EXAM_RUBRIC_PAPERS && q.set === 'exam' && q.paperCaliber !== undefined
+  let prompt = RB.rubricPrompt(rctx, paperMode ? Object.assign({}, q, { judgeNote: null }) : q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
   // web-short 截到 400 字（v0.2.1）：评委提示词里那句截断说明跟着换，冻结模板本身不动
   if (bt.answers.length && bt.answers.every((a) => answerFormat(a) === 'web-short')) prompt = prompt.replace('每轮断语超过 600 字', `每轮断语超过 ${WEB_SHORT_BODY_MAX} 字`)
+  // v0.3 起（分卷模式）：【评分点】之前依次放本卷口径（卷首）、本题评委另知（含“评分说明”等段，PB 分数照旧去掉）；裁决口径段仍在最后
+  if (paperMode) {
+    const at = '\n【评分点】'
+    if (!prompt.includes(at)) throw new Error('评委提示词里找不到【评分点】一节，放不进本卷口径和本题评委另知')
+    const blocks = []
+    if (q.paperCaliber) blocks.push(`【本卷口径】（出卷人写在本卷卷首，评分点按这里理解；和后面的裁决口径冲突时以裁决口径为准）\n${q.paperCaliber}`)
+    const notes = (q.judgeNote ? [`评委另知：${RB.judgeNoteForJudge(q.judgeNote)}`] : []).concat((q.judgeExtras || []).map((x) => `${x.label}：${RB.judgeNoteForJudge(x.text)}`))
+    if (notes.length) blocks.push(`【本题评委另知】（本题的评分口径，和本卷口径一起用）\n${notes.join('\n')}`)
+    if (blocks.length) prompt = prompt.replace(at, () => `\n${blocks.join('\n\n')}\n${at}`)
+    // 不截断（limOf）：待评回答那句说明跟着换
+    const cutNote = /每轮断语超过 \d+ 字的部分程序已截掉，不因此扣分/
+    if (!cutNote.test(prompt)) throw new Error('评委提示词里找不到截断说明那句')
+    prompt = prompt.replace(cutNote, '断语和读盘声明原样给出，没有截断')
+  }
   // 匿名复查：整份评委提示词（含盘、题面、评分点）里还有模型名或厂商名就停下，不发给评委
   let rulingsVersion = null
   let directionProgram = null
@@ -466,8 +525,12 @@ async function cmdJudge(o) {
 }
 
 // ---------- report ----------
+// 预注册阈值文件（v0.3 起，如 PBlossom/docs/meihua-eval/v0.3/thresholds.json，只读）：--thresholds <路径> 或环境变量 PBB_THRESHOLDS。
+// 给了就在报告里按它报主指标（读错盘率、声明合格率）和副指标（主分，清单类／判断类，两位评委分开），见 thresholdsAnalysis
+let THRESHOLDS_FILE = null
 function cmdReport(o) {
   REVEAL = null
+  THRESHOLDS_FILE = o.thresholds && o.thresholds !== true ? path.resolve(String(o.thresholds)) : process.env.PBB_THRESHOLDS ? path.resolve(process.env.PBB_THRESHOLDS) : null
   const dir = runDir(o)
   let grades = readJson(path.join(dir, 'grades.json'), null)
   // grades.json 比回答少（grade 之后又 ask 过）就重判一遍，免得报告漏掉新回答
@@ -619,7 +682,9 @@ function answerLength(ans) {
 // web-short 的断语要求 200–300 字（v0.2.1），截断上限 400 字，留出余量；完整格式仍是 600 字
 const RUBRIC_LIM = { bodyMax: 600, cardMax: 120, withDecl: false }
 const WEB_SHORT_BODY_MAX = 400
-const limOf = (ans) => (ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX, withCard: false }) : RUBRIC_LIM)
+// 分卷模式（v0.3 起）的考试题：评委看完整断语和读盘声明，不截断（v0.2.1 是断语截 400 字、不给声明；当时 720 份没有一份超过 400 字）
+const PAPER_LIM = (ans) => ({ bodyMax: Infinity, cardMax: Infinity, withDecl: true, withCard: ans.format !== 'web-short' })
+const limOf = (ans) => (ans && FILES.EXAM_RUBRIC_PAPERS && ans.set === 'exam' ? PAPER_LIM(ans) : ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX, withCard: false }) : RUBRIC_LIM)
 // 交给评委前替换掉的模型名、厂商名（和 judgedTextOf 同一份文本）
 function maskedNamesOf(ans) {
   if (!ans || ans.text === undefined) return []
@@ -640,6 +705,157 @@ const CALIBER_LABEL = `${PBB_VERSION} 主分`
 // 层级占比目标（STANDARD 8.8 第 11 条）
 const TIERS_ORDER = ['基础', '熟练', '专家']
 const TIER_TARGET = { 基础: '35–45%', 熟练: '约 35%', 专家: '约 20–25%' }
+// ── 预注册阈值（thresholds.json）──
+// 字段以文件为准：primary_family.{comparisons,k,correction}、secondary.comparisons、primary_metrics、secondary_metrics、
+// min_meaningful_difference、interval.{resamples,seed}、wording、repeat_answers、timing_disclosure、frozen_at
+function loadThresholds(file) {
+  if (!fs.existsSync(file)) throw new Error(`阈值文件不存在：${file}`)
+  const T = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const pf = T.primary_family || {}
+  const bad = []
+  if (!Array.isArray(pf.comparisons) || !pf.comparisons.length) bad.push('primary_family.comparisons 没有')
+  else if (pf.k !== pf.comparisons.length) bad.push(`primary_family.k=${pf.k}，比较却有 ${pf.comparisons.length} 个`)
+  if (pf.correction && pf.correction !== 'Holm') bad.push(`只会 Holm 校正，文件写 ${pf.correction}`)
+  if (!T.interval || !Number.isInteger(T.interval.resamples) || !Number.isFinite(T.interval.seed)) bad.push('interval.resamples / interval.seed 没有')
+  if (bad.length) throw new Error(`阈值文件 ${path.basename(file)} 读不懂：${bad.join('；')}`)
+  return Object.assign({ file: path.basename(file), sha12: sha12(file) }, T)
+}
+// 按题整对重抽（percentile bootstrap）：d＝逐题配对差；返回均值、给定水平的区间、双侧 p（＝2×min(重抽均值≤0 的比例, ≥0 的比例)）
+function pairedBootstrap(d, { resamples, seed }) {
+  const ST = require('../../core/stats.cjs')
+  const n = d.length
+  if (n < 2) return null
+  const r = ST.rng(seed), ms = new Float64Array(resamples)
+  for (let b = 0; b < resamples; b++) { let s = 0; for (let i = 0; i < n; i++) s += d[Math.floor(r() * n)]; ms[b] = s / n }
+  ms.sort()
+  const mean = d.reduce((a, x) => a + x, 0) / n
+  const le = ms.filter((x) => x <= 0).length / resamples, ge = ms.filter((x) => x >= 0).length / resamples
+  const ci = (level) => { const a = (1 - level) / 2; return [ms[Math.floor(a * resamples)], ms[Math.min(resamples - 1, Math.ceil((1 - a) * resamples) - 1)]] }
+  return { n, mean, p: Math.min(1, 2 * Math.min(le, ge)), ci }
+}
+// 指标：读错盘率、声明合格率（每题 0/100，取各遍平均）；主分按评委分开，另拆清单类（原书、规范）和判断类（处境）。
+// 清单类／判断类分＝100×(该类做到的正分 − 犯了的负分)÷该类正分，截 0–100；评委没判、程序查的条目不进；读错盘封顶只管主分，不管两类分
+const ITEM_CLASS = (it) => (it.type === '处境' ? '判断类' : '清单类')
+function classScore(items, cls, qItems) {
+  const typeOf = new Map((qItems || []).map((x) => [x.n, x.type]))
+  const xs = items.filter((x) => !x.notJudged && !x.programChecked && ITEM_CLASS({ type: x.type || typeOf.get(x.n) }) === cls)
+  const pos = xs.filter((x) => x.points > 0).reduce((a, x) => a + x.points, 0)
+  if (!pos) return null
+  const got = xs.filter((x) => x.points > 0 && x.hit).reduce((a, x) => a + x.points, 0), neg = xs.filter((x) => x.points < 0 && x.hit).reduce((a, x) => a - x.points, 0)
+  return 100 * Math.max(0, Math.min(1, (got - neg) / pos))
+}
+function thresholdsAnalysis(T, rows, judges, { earliestAnswer } = {}) {
+  const judgeCount = (r) => judges.filter((j) => r.checks[j] && (r.checks[j].fatal || []).length > 0).length
+  const metrics = [
+    { key: 'misread', name: '读错盘率', unit: '百分点', lowerBetter: true, mmd: (T.min_meaningful_difference || {}).misread_rate_pp, primary: true, of: (r) => (r.progMisread ? 100 : 0) },
+    // 副指标：程序判的＋两位评委都判了四类之一的；只有一位评委判了的单列（评委判的月令五态说错等不在主指标里）
+    { key: 'misreadJ2', name: '读错盘率（程序＋两位评委都判）', unit: '百分点', lowerBetter: true, mmd: (T.min_meaningful_difference || {}).misread_rate_pp, of: (r) => (r.progMisread || judgeCount(r) >= 2 ? 100 : 0) },
+    { key: 'misreadJ1', name: '只有一位评委判读错盘的比例', unit: '百分点', lowerBetter: true, of: (r) => (!r.progMisread && judgeCount(r) === 1 && judges.length >= 2 ? 100 : 0) },
+    { key: 'decl', name: '声明合格率', unit: '百分点', lowerBetter: false, mmd: (T.min_meaningful_difference || {}).declaration_pass_rate_pp, primary: true, of: (r) => (r.declPass ? 100 : 0) },
+  ]
+  for (const j of judges) {
+    const mmd = (T.min_meaningful_difference || {}).main_score_points
+    metrics.push({ key: `main:${j}`, name: `主分（评委 ${j}）`, unit: '分', mmd, of: (r) => (r.byJudge[j] && r.byJudge[j].ok ? r.byJudge[j].total : null) })
+    for (const cls of ['清单类', '判断类']) metrics.push({ key: `${cls}:${j}`, name: `${cls}分（评委 ${j}）`, unit: '分', mmd, of: (r) => (r.checks[j] ? classScore(r.checks[j].items, cls, (allQuestions().get(r.id) || {}).items) : null) })
+  }
+  // 每家每题：各遍平均（repeat_answers.rule）；记下有几遍
+  const val = {}, reps = {}
+  for (const r of rows) {
+    (reps[r.system] = reps[r.system] || new Set()).add(r.repeat)
+    for (const m of metrics) {
+      const v = m.of(r)
+      if (typeof v !== 'number') continue
+      const o = ((val[m.key] = val[m.key] || {})[r.system] = val[m.key][r.system] || {})
+      ;(o[r.id] = o[r.id] || []).push(v)
+    }
+  }
+  const avg = (xs) => xs.reduce((a, x) => a + x, 0) / xs.length
+  const perQ = (mk, s) => Object.fromEntries(Object.entries((val[mk] || {})[s] || {}).map(([id, xs]) => [id, avg(xs)]))
+  // 不稳：两遍的主分（两位评委平均）在共有题上的均值差 > 3
+  const unstable = {}
+  for (const s of Object.keys(reps)) {
+    if (reps[s].size < 2) continue
+    const byRep = {}
+    for (const r of rows.filter((x) => x.system === s && x.score && typeof x.score.total === 'number')) (byRep[r.repeat] = byRep[r.repeat] || {})[r.id] = r.score.total
+    const [a, b] = Object.keys(byRep).sort().slice(0, 2).map((k) => byRep[k])
+    const ids = Object.keys(a || {}).filter((id) => b && id in b)
+    if (ids.length) { const d = avg(ids.map((id) => a[id] - b[id])); unstable[s] = { diff: Math.round(d * 10) / 10, unstable: Math.abs(d) > 3 } }
+  }
+  const W = T.wording || {}
+  const say = (lo, hi, m) => {
+    // 好处方向：读错盘率越低越好，差取反后再判措辞
+    const [bl, bh] = m.lowerBetter ? [-hi, -lo] : [lo, hi]
+    if (bl > 0 && typeof m.mmd === 'number' && bl > m.mmd) return W.lower_bound_above_mmd || '有用，量级达标'
+    if (bl > 0) return W.excludes_zero_but_lower_bound_below_mmd || '有正向作用，量级不确定'
+    if (bh < 0) return '反向（区间整体在不利一侧；文件没给这种措辞）'
+    return W.crosses_zero || '分不开'
+  }
+  const pairs = (list) => list.map((c) => c.split(/\s*[-−]\s*/))
+  const family = (list, holm) => metrics.map((m) => {
+    const res = pairs(list).map(([a, b]) => {
+      const A = perQ(m.key, a), B = perQ(m.key, b)
+      const ids = Object.keys(A).filter((id) => id in B).sort()
+      const single = [a, b].filter((s) => !(reps[s] && reps[s].size > 1))
+      const bt = pairedBootstrap(ids.map((id) => A[id] - B[id]), T.interval)
+      return { pair: `${a}−${b}`, a, b, n: ids.length, single, missing: !bt, bt }
+    })
+    const ok = res.filter((x) => !x.missing)
+    if (holm && ok.length) {
+      // Holm 的 k 用文件写死的 k（缺数据的比较也占一个名额，按 p=1 计），不因少了一家而放宽
+      const k = T.primary_family.k
+      const ps = ok.map((x) => x.bt.p).concat(Array(Math.max(0, k - ok.length)).fill(1))
+      const H = require('../../core/stats.cjs').holm(ps.map((p, i) => ({ key: i, p })))
+      ok.forEach((x, i) => { x.pHolm = H[i].pAdj; x.level = H[i].level })
+    }
+    for (const x of ok) {
+      x.level = x.level || 0.95
+      const [lo, hi] = x.bt.ci(x.level)
+      Object.assign(x, { mean: x.bt.mean, lo, hi, p: x.bt.p, verdict: say(lo, hi, m) })
+      delete x.bt
+    }
+    for (const x of res) if (x.missing) delete x.bt
+    return { metric: m, res }
+  })
+  const levels = Object.keys(reps).sort().map((s) => ({ system: s, reps: reps[s].size, inFamily: pairs(T.primary_family.comparisons.concat((T.secondary || {}).comparisons || [])).some((p) => p.includes(s)),
+    ...Object.fromEntries(metrics.map((m) => { const q = Object.values(perQ(m.key, s)); return [m.key, q.length ? avg(q) : null] })) }))
+  // 冻结时点：frozen_at 的日期早于（或同日于）最早一份答卷才算过；没过但文件写了 timing_disclosure 就按披露放行，报告写明
+  const frozen = (/(\d{4}-\d{2}-\d{2})/.exec(String(T.frozen_at || '')) || [])[1] || null
+  const first = earliestAnswer || rows.map((r) => r.answeredOn).filter(Boolean).sort()[0] || null
+  let freeze
+  if (!frozen || !first) freeze = { status: '没法核对', frozen, first }
+  else if (frozen < first) freeze = { status: '过', frozen, first }
+  else if (T.timing_disclosure) freeze = { status: '没过，按披露放行', frozen, first, disclosure: T.timing_disclosure }
+  else throw new Error(`阈值文件冻结于 ${frozen}，晚于（或同日于）最早答卷 ${first}，文件里也没有 timing_disclosure：不按它出结论`)
+  return { file: T.file, sha12: T.sha12, version: T.version, resamples: T.interval.resamples, seed: T.interval.seed, k: T.primary_family.k,
+    primary: family(T.primary_family.comparisons, true), secondary: family((T.secondary || {}).comparisons || [], false), metrics: metrics.map((m) => ({ key: m.key, name: m.name, primary: !!m.primary })), levels, unstable, freeze,
+    excluded: levels.filter((x) => !x.inFamily).map((x) => x.system) }
+}
+function thresholdsLines(t) {
+  const f1 = (x) => (typeof x === 'number' ? (Math.round(x * 10) / 10).toFixed(1) : '—')
+  const L = [`### 预注册阈值（${t.file}，${t.version || ''}，sha ${t.sha12}）`, '']
+  const fz = t.freeze
+  L.push(fz.status === '过' ? `冻结时点检查：过（冻结 ${fz.frozen}，最早答卷 ${fz.first}）。` : fz.status === '没法核对' ? `冻结时点检查：没法核对（冻结 ${fz.frozen || '未写'}，最早答卷 ${fz.first || '未记'}）。`
+    : `冻结时点检查：**没过**（冻结 ${fz.frozen}，不早于最早答卷 ${fz.first}），按文件里的披露放行，不改检查本身。披露原文：${fz.disclosure}`, '')
+  L.push('读错盘率（主指标）只算程序判的：读盘声明核对，加程序复核写进记录的（如 R20 候选日读反）。评委判的四类（含月令五态说反中靠评委判出的那部分）不在主指标里，另列“程序＋两位评委都判”一行副指标；只有一位评委判了的单列一行。', '')
+  L.push(`区间：按题整对重抽 ${t.resamples} 次（种子 ${t.seed}），百分位区间；主比较族 k=${t.k}，Holm 校正，区间取 Holm 水平；次比较不校正、95%。各遍取平均；只有一遍的一方标“单遍”。`, '')
+  if (t.excluded.length) L.push(`不进比较、只列水平：${t.excluded.join('、')}。`, '')
+  L.push('各家水平（每题各遍平均后再平均）：', '', `| 代号 | 遍数 | ${t.metrics.map((m) => m.name).join(' | ')} |`, `|---|---|${t.metrics.map(() => '---').join('|')}|`)
+  for (const x of t.levels) L.push(`| ${x.system} | ${x.reps}${t.unstable[x.system] && t.unstable[x.system].unstable ? '（不稳）' : ''} | ${t.metrics.map((m) => f1(x[m.key])).join(' | ')} |`)
+  const us = Object.entries(t.unstable)
+  if (us.length) L.push('', `两遍主分差（>3 记不稳）：${us.map(([s, u]) => `${s} ${u.diff}${u.unstable ? '（不稳）' : ''}`).join('，')}`)
+  for (const [title, fam] of [['主比较族（带技能 − 不带）', t.primary], ['次比较（全技能 − lite-1，不进主结论）', t.secondary]]) {
+    if (!fam.length || !fam[0].res.length) continue
+    for (const { metric, res } of fam) {
+      L.push('', `#### ${title}：${metric.name}${metric.primary ? '（主指标）' : '（副指标）'}`, '', '| 对（前减后） | 题数 | 差 | 区间 | 水平 | p | Holm p | 结论 | 备注 |', '|---|---|---|---|---|---|---|---|---|')
+      for (const x of res) {
+        if (x.missing) { L.push(`| ${x.pair} | ${x.n} | — | — | — | — | — | 还没有数据 | |`); continue }
+        L.push(`| ${x.pair} | ${x.n} | ${f1(x.mean)} | [${f1(x.lo)}, ${f1(x.hi)}] | ${(100 * x.level).toFixed(1)}% | ${x.p.toFixed(3)} | ${x.pHolm !== undefined ? x.pHolm.toFixed(3) : '—'} | ${x.verdict} | ${x.single.length ? `单遍（${x.single.join('、')}）` : ''} |`)
+      }
+    }
+  }
+  L.push('')
+  return L
+}
 function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const qs = allQuestions()
   const recs = readRubric(dir).filter((r) => !r.error && r.replyJson)
@@ -652,7 +868,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const solCache = new Map()
   const solOf = (id) => { if (!solCache.has(id)) solCache.set(id, pb.solve(qs.get(id))); return solCache.get(id) }
   const relaxed = { fuzzy: 0, split: 0 }, relaxedList = []
-  const voidedList = []
+  const voidedList = [], dedupList = []
   for (const g of pilotGrades) {
     if (g.error) continue
     const q = qs.get(g.id)
@@ -711,6 +927,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
       row.byJudgeOld[r.judge] = RB.scoreOne04(mergedView(g), RB.checkRubric(r.replyJson, q, r.answerText, { programDisclaimer: false }), { level: g.level, tianshi: false, overrideOf: ov })
       chk.relaxed.forEach((x) => { relaxed[x.mode]++; relaxedList.push(`${r.judge} ${key} 第 ${x.n} 条（${x.mode === 'fuzzy' ? '差 2 字以内' : '拆句后各自找到'}）引“${x.quote}”`) })
       voided += chk.voided.length; overLong += chk.overLong.length; notJudged += chk.items.filter((x) => x.notJudged && !x.programChecked).length
+      ;(chk.deduped || []).forEach((d) => dedupList.push(`${r.judge} ${key} 第 ${d.n} 条（${d.points}）引文和第 ${d.by} 条重叠，已去重`))
       chk.voided.forEach((v) => voidedList.push(`${r.judge} ${key} 第 ${v.n} 条（${v.points > 0 ? '+' : ''}${v.points}）引“${v.quote}”`))
     }
     // 审查第 2 条：读错盘在答卷这一层定——程序判了，或任一评委判了 2.1 类（核对后仍在），这份答卷封顶；各评委分都按封顶算再平均
@@ -718,6 +935,10 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     const judgeFatalBy = Object.entries(row.checks).filter(([, c]) => c.fatal.length).map(([j]) => j)
     row.answerFatal = ov === 'none' || ov === 'general' ? false : (ov === 'fatal' || progFatal || judgeFatalBy.length > 0)
     row.fatalBy = (progFatal ? ['程序'] : []).concat(judgeFatalBy)
+    // 阈值分析用：程序判的读错盘（声明核对＋程序复核加的，如 R20 候选日读反写进评委记录的 fatalAdds）、声明全对、答题日期
+    row.progMisread = progFatal || perRec.some((r) => (r.fatalAdds || []).length > 0)
+    row.declPass = !!(g.A.declAllCorrect && (!g.turn2 || g.turn2.A.declAllCorrect))
+    row.answeredOn = ans.answeredOn || (ans.time ? String(ans.time).slice(0, 10) : null)
     const ovEff = ov === 'none' || ov === 'general' ? ov : row.answerFatal ? 'fatal' : ov
     for (const r of perRec) row.byJudge[r.judge] = RB.scoreOne04(mergedView(g), row.checks[r.judge], { level: g.level, tianshi: false, overrideOf: ovEff, disclaimer })
     // 对照：评委 fatal_errors 不计（STANDARD 4.8：评委报的致命项要经人工核实才算），只按程序致命项封顶
@@ -836,6 +1057,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const comparePicks = fs.existsSync(cpF) ? (() => { const c = JSON.parse(fs.readFileSync(cpF, 'utf8')); return (c.groups || [c]).map((g) => ({ title: g.title || '指定对比', note: g.note || '', res: ST.comparePairs(perQ, { only: g.pairs }) })) })() : []
   // comparePick 保留为第一组（旧脚本按它读）
   const comparePick = comparePicks[0] || null
+  const thresholds = THRESHOLDS_FILE ? thresholdsAnalysis(loadThresholds(THRESHOLDS_FILE), rows, judges) : null
   const ranks = systems.length >= 2 ? IT.bootstrapRanks(perQ, { n: 1000, seed: 1 }) : null
   // 同一题多次作答的波动：每个系统每题各次重复的标准差，再按题合并（方差平均后开方）
   const repeatSD = {}
@@ -1035,7 +1257,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, comparePick, comparePicks, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    pairwise8, comparePick, comparePicks, thresholds, negDeduped: FILES.EXAM_RUBRIC_PAPERS ? dedupList : undefined, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
@@ -1463,7 +1685,7 @@ function toMarkdown04(v) {
   L.push('> **效度边界（STANDARD 第 10 节）**：题、评分点、SKILL、评委、被测者都出自 Claude 一家，当前分数量的是“合不合本标准的口径”，还不是独立的解卦水平。补救按代价从低到高：裸盘题 → SKILL 消融 → 维护者人工盲评 → 不计分的别家评委抽检 → 人类卦师锚点（后两项要 维护者 定）。', '')
   L.push(`> ${v.note}`, '')
   if (v.tierShare) L.push(`题集层级占比（正分满分，${exam ? '考试题' : '10 题'}合计）：${TIERS_ORDER.map((t) => `${t} ${pctf(v.tierShare[t])}（目标 ${TIER_TARGET[t]}）`).join('；')}`, '')
-  if (v.pilotWarnings.length) L.push(`题集格式提醒（${exam ? path.basename(FILES.EXAM_RUBRIC) : 'practice.md'}）：`, '', ...v.pilotWarnings.map((w) => `- ${w}`), '')
+  if (v.pilotWarnings.length) L.push(`题集格式提醒（${exam ? examRubricNames() : 'practice.md'}）：`, '', ...v.pilotWarnings.map((w) => `- ${w}`), '')
   const sys = Object.keys(v.systems)
   if (!sys.length) return L.join('\n') + '\n'
   const row = (name, f) => L.push(`| ${name} | ${sys.map((s) => f(v.systems[s])).join(' | ')} |`)
@@ -1512,6 +1734,8 @@ function toMarkdown04(v) {
   if (v.judgeFatal.length) L.push('<details><summary>评委 fatal 逐条归类</summary>', '', ...v.judgeFatal.map((x) => `- ${x.judge} ${x.system} ${x.id}：${x.fatal ? `读错盘·${x.type}` : '降为一般错项'}（${x.by}）——${x.text}`), '', '</details>', '')
   if (v.ownVsOther.length) L.push('### 同家评委给同家答卷，比另一个评委高多少', '', ...v.ownVsOther.map((x) => `- ${x.judge} 评委给 ${x.system} 答卷 ${x.own}，${x.other} 评委给 ${x.otherScore}：高 ${x.diff}`), '')
   L.push('### 自我偏好（简单算法）', '', v.selfPreference.length ? v.selfPreference.map((x) => `- ${x.judges.join(' 与 ')} 评 ${x.systems.join(' 与 ')}：${x.value}${x.warn ? '（超过 3 分：同家评委，存在自我偏好，不能当公开榜）' : ''}`).join('\n') : '- 不适用（系统名里没有和评委同名的模型）', '')
+  if (v.negDeduped) L.push('### 负分去重（分卷模式）', '', `同一份答卷同一题两条以上负分命中、引文重叠的，只计扣分最重的一条：已去重 ${v.negDeduped.length} 条。`, ...(v.negDeduped.length ? ['', ...v.negDeduped.map((x) => `- ${x}`)] : []), '')
+  if (v.thresholds) L.push(...thresholdsLines(v.thresholds))
   for (const cp of v.comparePicks || (v.comparePick ? [v.comparePick] : [])) {
     if (!Object.keys(cp.res).length) continue
     L.push(`### ${cp.title}（逐题配对差；Holm 只在本组这几对里校正）`, '')
@@ -1754,7 +1978,8 @@ function splitTurns(text) {
   return i2 < 0 ? { t1: strip(t.slice(i1)), t2: undefined } : { t1: strip(t.slice(i1, i2)), t2: strip(t.slice(i2)) }
 }
 // 答卷文件名：S01-opus.md（第 1 次）；重复作答 S01-opus-r2.md（pilot-models-v2 起）
-const ANS_RE = /^(S\d\d)-([A-Za-z][A-Za-z0-9]*)(?:[-_.]r(\d+))?\.md$/
+// 练习题 S01-opus.md；考试题也认（A01-x.md、V3-A01-x.md，前缀 V3- 去掉后对题号）
+const ANS_RE = /^(?:V\d+-)?([ABCPQS]\d\d)-([A-Za-z][A-Za-z0-9]*)(?:[-_.]r(\d+))?\.md$/
 function parseAnsName(f) {
   const m = ANS_RE.exec(f)
   if (!m) throw new Error(`答卷文件名看不懂：${f}（应为 S01-opus.md 或 S01-opus-r2.md）`)
@@ -1774,7 +1999,7 @@ function loadRawAnswers(from, prefix = '', o = {}) {
     const { t1, t2 } = splitTurns(raw)
     const sol = pb.solve(q)
     // 导入的批次答题时用的是 PILOT-S 盘面代码块（只有应期候选，没有“应期单位”一行）；ask 出题用 boardText，带单位
-    const rec = { id, repeat, system: `${prefix}${kind}`, set: 'pilot', level: q.level, rounds: q.turn2 ? 2 : 1, provider: 'import', model: `${path.basename(from)}/${kind}`, imported: path.join(ansDir, f),
+    const rec = { id, repeat, system: `${prefix}${kind}`, set: q.set === 'exam' ? 'exam' : 'pilot', level: q.level, ...(o.format === 'web-short' ? { format: 'web-short' } : {}), rounds: q.turn2 ? 2 : 1, provider: 'import', model: `${path.basename(from)}/${kind}`, imported: path.join(ansDir, f),
       boardSource: o.boardSource || (batchConf(from).board || {}).boardSource || 'PILOT-S 盘面代码块（无应期单位行）',
       boardHasUnit: o.boardHasUnit === undefined ? !!(batchConf(from).board || {}).boardHasUnit : !(o.boardHasUnit === false || o.boardHasUnit === 'false'),
       userMessage: require('./lib/prompt.cjs').userMessage(q, sol), text: t1 }
@@ -1792,10 +2017,11 @@ function cmdRender(o) {
   const from = path.resolve(o.from || o.dir || '.')
   const prefix = o.prefix !== undefined ? (o.prefix === true ? '' : String(o.prefix)) : ''
   const seed = batchSeed(o, path.basename(from), from)
-  const { list } = loadRawAnswers(from, prefix)
+  // --format web-short：答卷按网页短格式（断语截 400 字、SKILL 变量取 SKILL-web）
+  const { list } = loadRawAnswers(from, prefix, { format: o.format })
   const out = path.resolve(o.out || path.join(from, 'prompts'))
   fs.mkdirSync(out, { recursive: true })
-  for (const f of fs.readdirSync(out)) if (/^S\d\d-b\d+\.txt$/.test(f) || f === 'labels.json') fs.rmSync(path.join(out, f))
+  for (const f of fs.readdirSync(out)) if (/^[ABCPQS]\d\d-b\d+\.txt$/.test(f) || f === 'labels.json') fs.rmSync(path.join(out, f))
   const rctx = rubricContext(skillForAnswers(list.map((x) => x.rec)))
   const batches = planBatches(list.map((x) => x.rec), { seed, batchMax: o.batchMax })
   const labels = []
@@ -2534,4 +2760,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { loadThresholds, pairedBootstrap, thresholdsAnalysis, thresholdsLines, classScore, examRubricFiles, paperCaliber, examRubric, examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

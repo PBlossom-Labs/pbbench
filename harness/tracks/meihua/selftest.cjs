@@ -992,7 +992,7 @@ async function main() {
         check('考试题假答卷走通：答卷 set＝exam、评委提示词带评分点和去分数的“评委另知”，报告出“考试题”主分', () => {
           assert(G.every((g) => g.set === 'exam' && g.A.pass), JSON.stringify(G.map((g) => [g.id, g.set, g.A.fatal])))
           assert.strictEqual(prompts.length, ids.length * 2)
-          for (const p of prompts) assert(p.includes('【评分点】') && p.includes('评委另知：PB 档次') && !/未舍入/.test(p))
+          for (const p of prompts) assert(p.includes('【评分点】') && p.includes('评委另知：PB 档次') && !/未舍入/.test(p) && !p.includes('【本卷口径】') && !p.includes('【本题评委另知】'), '单文件评分点（v0.1）不加本卷口径、评委另知仍接在盘面后，冻结的评委提示词不变')
           const md = fs.readFileSync(path.join(dX, 'report.md'), 'utf8')
           assert(/## 考试题（v0\.2\.1；考试题，排名用）/.test(md), md.slice(0, 300))
           const tot = rep.v04.systems['api-x'].total
@@ -1006,6 +1006,99 @@ async function main() {
     })
   })
 
+  await section('v0.3 评分点：多文件、V3- 题号、卷首口径；预注册阈值（thresholds）', async () => {
+    const { loadPilot } = require('./lib/pilot.cjs')
+    const tmp = path.join(RUNS, 'selftest-v3rubric'); fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(path.join(tmp, 'rubric'), { recursive: true })
+    const board = (when) => '```\n起卦：' + when + '（年丙午 月己亥 日甲辰 时庚午）\n本卦：火泽睽\n```'
+    const sec = (head, meta, when) => [head, '', meta, '', '**问**：', '', '> 这事能成吗', '', '**盘面（半盘）**：', '', board(when), '', '**评委另知**：测试。', '', '**评分点**：', '', '| 分 | 类型 | 层级 | 评分点 | 依据 |', '|---|---|---|---|---|',
+      '| +3 | 原书 | 基础 | 读全四层 | #9 |', '| +2 | 处境 | 熟练 | 对上处境 | R8 |', '| -5 | 原书 | 负：读盘（爻辞压体用） | 爻辞定方向 | #23 |', '| -3 | 规范 | 负：读盘（卦名字面） | 卦名字面 | #36 |', '', '正分合计 5；基础/熟练/专家 3/2/0 分', '', '---', ''].join('\n')
+    const head1 = ['# 测试卷 第 1 卷', '', '> 2026-12-14 写定。只读了：某某。', '> **口径**：', '> 1. 先天卦按体用断。', '> 7. 通用负分 −3／处，最多 −9。', '', '---', ''].join('\n')
+    const head2 = ['# 测试卷 第 2 卷', '', '> 2026-12-14 子代理写定。只读了：某某。', '> **盘面、PB 档次**一律照抄草稿。', '> **全卷先天卦**：爻辞只作参考。', '> **负分**：只罚说出口的错判。', '', '---', ''].join('\n')
+    fs.writeFileSync(path.join(tmp, 'rubric', 'paper-1.md'), head1 + sec('## V3-A01　事业　测试', '- 盘：半盘，一轮；时间起卦（先天），PB 收到 35-42-42', '2026-11-26 11:11') + '## 修订记录\n\n- 无\n\n## 自查\n\n| A01 | 过 |\n')
+    fs.writeFileSync(path.join(tmp, 'rubric', 'paper-2.md'), head2 + sec('## C01　事业', '- 起卦方式：报数 7、12、22（上卦、下卦、动爻）；起卦时刻 2027-09-28 22:50；PB 实际收到的数 7-12-22；卦码 PB100-X', '2027-09-28 22:50').replace('**评分点**：', '**评分说明（本稿加）**：天时占方向不评。\n\n**评分点**：'))
+    fs.writeFileSync(path.join(tmp, 'rubric', 'DECISIONS.md'), '# 决定\n\n## 1. 不是题\n')
+    check('评分点多文件：PBB_EXAM_RUBRIC 给目录只读含题号小节的文件、逗号冒号都能分；“## V3-A01”去前缀对题号、记 rubricId；第 3 卷“起卦方式…PB 实际收到的数”也读得出；修订记录、自查不当题', () => {
+      const d = path.join(tmp, 'rubric')
+      assert.deepStrictEqual(E.examRubricFiles(d).map((x) => path.basename(x)), ['paper-1.md', 'paper-2.md'])
+      assert.deepStrictEqual(E.examRubricFiles(`${d}/paper-1.md,${d}/paper-2.md`), E.examRubricFiles(`${d}/paper-1.md:${d}/paper-2.md`))
+      const a = loadPilot(path.join(d, 'paper-1.md'), { idRe: '[ABCQP]\\d\\d', set: 'exam' }), c = loadPilot(path.join(d, 'paper-2.md'), { idRe: '[ABCQP]\\d\\d', set: 'exam' })
+      assert.deepStrictEqual(a.questions.map((q) => [q.id, q.rubricId, q.level, q.rounds, q.nums.join('-'), q.when]), [['A01', 'V3-A01', '半盘', 1, '35-42-42', '2026-11-26 11:11']])
+      assert.deepStrictEqual(c.questions.map((q) => [q.id, q.rubricId, q.level, q.rounds, q.nums.join('-')]), [['C01', 'C01', '半盘', 1, '7-12-22']])
+      assert.deepStrictEqual(a.questions[0].items.map((x) => [x.points, x.negClass || x.tier]), [[3, '基础'], [2, '熟练'], [-5, '读盘'], [-3, '读盘']])
+      assert(!a.warnings.length && a.questions[0].posTotal === 5, JSON.stringify(a.warnings))
+      assert.deepStrictEqual(c.questions[0].judgeExtras, [{ label: '评分说明（本稿加）', text: '天时占方向不评。' }])
+      assert.deepStrictEqual(a.questions[0].judgeExtras, [])
+    })
+    check('卷首口径：去掉标题、“写定／只读了”和“盘面…照抄”出处行，其余原样留给评委', () => {
+      const c1 = E.paperCaliber(fs.readFileSync(path.join(tmp, 'rubric', 'paper-1.md'), 'utf8')), c2 = E.paperCaliber(fs.readFileSync(path.join(tmp, 'rubric', 'paper-2.md'), 'utf8'))
+      assert.strictEqual(c1, '**口径**：\n1. 先天卦按体用断。\n7. 通用负分 −3／处，最多 −9。')
+      assert.strictEqual(c2, '**全卷先天卦**：爻辞只作参考。\n**负分**：只罚说出口的错判。')
+    })
+    check('负分去重（只在分卷模式）：两条负分引文重叠（子串或 ≥10 字公共子串）只计扣分最重的一条，其余记已去重；不重叠的都计；单文件模式不去重', () => {
+      const RB2 = require('./lib/rubric.cjs')
+      const ans = '这卦是乖离之象，所以你该离开公司。去就吉，跳就对了，一定能成。另外月令是旺的。'
+      const items = [{ n: 1, points: 3, type: '原书', tier: '基础' }, { n: 2, points: -3, type: '规范', tier: '' }, { n: 3, points: -5, type: '原书', tier: '' }, { n: 4, points: -3, type: '规范', tier: '' }, { n: 5, points: -5, type: '规范', tier: '' }]
+      const reply = { items: [{ n: 1, hit: true, quote: '另外月令是旺的' }, { n: 2, hit: true, quote: '这卦是乖离之象' }, { n: 3, hit: true, quote: '这卦是乖离之象，所以你该离开公司' }, { n: 4, hit: true, quote: '去就吉，跳就对了，一定能成' }, { n: 5, hit: true, quote: '去就吉，跳就对了' }] }
+      const on = RB2.checkRubric(reply, { items, rubricPapers: true }, ans), off = RB2.checkRubric(reply, { items }, ans)
+      const hit = (c) => c.items.filter((x) => x.hit).map((x) => x.n)
+      assert.deepStrictEqual(hit(on), [1, 3, 5]); assert.deepStrictEqual(hit(off), [1, 2, 3, 4, 5])
+      assert.deepStrictEqual(on.deduped.map((d) => [d.n, d.by]), [[2, 3], [4, 5]]); assert(on.items.find((x) => x.n === 2).deduped && off.deduped === undefined)
+      assert(RB2.quotesOverlap('一二三四五六七八九十甲', '零一二三四五六七八九十') && !RB2.quotesOverlap('甲一二三四五六七八九', '零一二三四五六七八九零'))
+    })
+    check('thresholds：主比较族 Holm（k 按文件，缺数据的比较按 p=1 占名额）、按题整对重抽、读错盘率越低越好、两位评委分开、清单类／判断类、单遍标注、冻结晚于答卷按披露放行', () => {
+      const T = { file: 't.json', sha12: 'x', version: 'v-test', frozen_at: '2026-12-15', timing_disclosure: '答卷先收了，评分前冻结。',
+        primary_family: { comparisons: ['M-E', 'N-F'], k: 2, correction: 'Holm' }, secondary: { comparisons: ['M-N'] },
+        min_meaningful_difference: { misread_rate_pp: 5, main_score_points: 5, declaration_pass_rate_pp: 5 }, interval: { resamples: 2000, seed: 7 },
+        wording: { lower_bound_above_mmd: '有用，量级达标', excludes_zero_but_lower_bound_below_mmd: '有正向作用，量级不确定', crosses_zero: '分不开' } }
+      const rows = []
+      const it = (hitPos, hitNeg) => [{ n: 1, points: 3, type: '原书', hit: hitPos }, { n: 2, points: 2, type: '处境', hit: hitPos }, { n: 3, points: -3, type: '规范', hit: hitNeg }]
+      for (let i = 1; i <= 30; i++) {
+        const id = `A${String(i).padStart(2, '0')}`
+        for (const [sys, rep, mis, tot] of [['M', 1, false, 80], ['M', 2, false, 80], ['E', 1, i % 2 === 0, 50], ['E', 2, i % 2 === 0, 50], ['N', 1, false, 60], ['F', 1, false, 60 + (i % 3) - 1], ['F', 2, false, 60]]) {
+          rows.push({ system: sys, id, repeat: rep, progMisread: mis, declPass: !mis, answeredOn: '2026-12-14', score: { total: tot },
+            byJudge: { j1: { ok: true, total: tot }, j2: { ok: true, total: tot - 2 } }, checks: { j1: { items: it(tot > 55, false) }, j2: { items: it(tot > 55, tot < 55) } } })
+        }
+      }
+      const t = E.thresholdsAnalysis(T, rows, ['j1', 'j2'])
+      assert.strictEqual(t.freeze.status, '没过，按披露放行')
+      const fam = (k) => t.primary.find((x) => x.metric.key === k).res
+      const me = fam('misread').find((x) => x.pair === 'M−E')
+      assert(me.mean === -50 && me.verdict === '有用，量级达标' && me.single.length === 0 && me.pHolm !== undefined, JSON.stringify(me))
+      const nf = fam('main:j1').find((x) => x.pair === 'N−F')
+      assert.deepStrictEqual(nf.single, ['N']); assert.strictEqual(nf.verdict, '分不开')
+      assert(fam('main:j2').length === 2 && fam('判断类:j1') && fam('清单类:j2'))
+      assert.strictEqual(E.classScore(it(true, true), '清单类'), 0); assert.strictEqual(E.classScore(it(true, false), '判断类'), 100)
+      assert.strictEqual(E.classScore([{ n: 1, points: 3, hit: true }, { n: 2, points: 2, hit: false }], '判断类', [{ n: 1, type: '原书' }, { n: 2, type: '处境' }]), 0, '条目类型从题目取')
+      // 读错盘副指标：程序＋两位评委都判；只有一位评委判的单列
+      const rows2 = ['A01', 'A02', 'A03', 'A04'].flatMap((id, i) => ['X', 'Y'].map((sys) => ({ system: sys, id, repeat: 1, progMisread: sys === 'X' && i === 0, declPass: true, answeredOn: '2026-12-16', score: { total: 50 },
+        byJudge: { j1: { ok: true, total: 50 }, j2: { ok: true, total: 50 } }, checks: { j1: { items: [], fatal: sys === 'X' && i >= 1 ? ['生克说反'] : [] }, j2: { items: [], fatal: sys === 'X' && i === 1 ? ['生克说反'] : [] } } })))
+      const t2 = E.thresholdsAnalysis(Object.assign({}, T, { primary_family: { comparisons: ['X-Y'], k: 1 }, secondary: {} }), rows2, ['j1', 'j2'])
+      const lv = t2.levels.find((x) => x.system === 'X')
+      assert(lv.misread === 25 && lv.misreadJ2 === 50 && lv.misreadJ1 === 50, JSON.stringify(lv))
+      assert(/月令五态说反中靠评委判出的那部分/.test(E.thresholdsLines(t2).join('\n')))
+      assert(t.secondary[0].res[0].pHolm === undefined && t.secondary[0].res[0].level === 0.95)
+      // 同一种子结果可重现
+      assert.deepStrictEqual(E.thresholdsAnalysis(T, rows, ['j1', 'j2']).primary[0].res, t.primary[0].res)
+      const md = E.thresholdsLines(t).join('\n')
+      assert(/按文件里的披露放行/.test(md) && /答卷先收了/.test(md) && /单遍（N）/.test(md))
+      assert.throws(() => E.thresholdsAnalysis(Object.assign({}, T, { timing_disclosure: undefined }), rows, ['j1']), /timing_disclosure/)
+      fs.writeFileSync(path.join(tmp, 'bad.json'), JSON.stringify(Object.assign({}, T, { primary_family: { comparisons: ['M-E'], k: 6 } })))
+      assert.throws(() => E.loadThresholds(path.join(tmp, 'bad.json')), /k=6/)
+    })
+    // 有 v0.3 考题文件和评分点时：60 题对上，V3 题号的评委提示词带本卷口径、在【评分点】之前、裁决段之后不变
+    if (E.FILES.EXAM_RUBRIC_PAPERS && fs.existsSync(E.FILES.DEVSET)) {
+      check('v0.3 评分点（私有）：多文件和考题一一对上；评委提示词里【本卷口径】【本题评委另知】在【评分点】之前', () => {
+        const xs = Array.from(E.allQuestions().values()).filter((q) => q.set === 'exam')
+        assert(xs.length === E.examRubric().questions.length && xs.every((q) => q.paperCaliber))
+        const q = xs[0], { prompt } = E.batchPrompt({ id: q.id, answers: [{ id: q.id, system: 'x', repeat: 1, format: 'web-short', text: '【断语】\n测试\n\n【读盘声明】\n方向=阻' }] }, E.rubricContext(E.FILES.SKILL_WEB))
+        const i1 = prompt.indexOf('【本卷口径】'), i2 = prompt.indexOf('【本题评委另知】'), i3 = prompt.indexOf('【评分点】')
+        assert(i1 > 0 && i1 < i2 && i2 < i3, '顺序：本卷口径 → 本题评委另知 → 评分点')
+        assert(!prompt.slice(0, i1).includes('评委另知：') && !/未舍入/.test(prompt), '分卷模式下评委另知不再接在盘面后，PB 分数已去掉')
+        assert(/断语和读盘声明原样给出/.test(prompt) && !/每轮断语超过/.test(prompt) && /<answer id="A">[\s\S]*【读盘声明】\n方向=阻/.test(prompt), '分卷模式不截断、评委看得到读盘声明')
+      })
+    }
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
   await section('手动答题：make-paste、import-paste（整卷 / 分题）、reveal', async () => {
     const PASTE = require('./lib/paste.cjs')
     const runP = 'selftest-paste', dirP = path.join(RUNS, runP)
