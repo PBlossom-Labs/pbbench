@@ -940,6 +940,13 @@ async function main() {
       assert.strictEqual(cnt(E.judgedTextOf({ format: 'web-short', text: `【断语】\n${body}\n\n【读盘声明】\n体=下坎水` })), 400)
       assert.strictEqual(cnt(E.judgedTextOf({ text: `【断语】\n${body}\n\n【卡片】\n卡\n\n【读盘声明】\n\`\`\`json\n{}\n\`\`\`` })), 600)
     })
+    check('make-paste：run 名里的版本号和当前版本不一致时警告，一致或不带版本号时不警告', () => {
+      const cur = E.PBB_VERSION
+      assert(E.runVersionWarning('v0.1-exam-web-short') && /v0\.1/.test(E.runVersionWarning('v0.1-exam-web-short')))
+      assert.strictEqual(E.runVersionWarning(`${cur}-exam`), null)
+      assert.strictEqual(E.runVersionWarning('trial'), null)
+      assert(E.runVersionWarning(`${cur}.9-exam`))
+    })
     check('泄漏自检：盘（本卦＋动爻）、报数、时刻、问题原文任一出现就命中，只差动爻不算', () => {
       const DS = require('./lib/devset.cjs')
       const q = { id: 'X01', ben: '风泽中孚', mv: '初九', nums: [5, 2, 1], when: '2026-12-09 10:30', question: '和室友的矛盾能缓和吗' }

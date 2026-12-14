@@ -1645,8 +1645,15 @@ function turn2Text(qs) {
   L.push('全部答完后，单独一行写【全部答完】。', '', '**现在请开始回答这些追问。**', '')
   return L.join('\n')
 }
+// run 名里带的版本号（如 v0.2.1-exam）和当前 PBB_VERSION 不一致时给警告；不带版本号的不管
+function runVersionWarning(run) {
+  const m = /(?:^|[^\w.])(v\d+(?:\.\d+)+)(?![\w.])/.exec(String(run || ''))
+  return m && m[1] !== PBB_VERSION ? `警告：run 名“${run}”里的版本号 ${m[1]} 和当前评测版本 ${PBB_VERSION} 不一致，卷子标题会写 ${PBB_VERSION}；要改就换个 run 名` : null
+}
 function cmdMakePaste(o) {
   const dir = runDir(o)
+  const vw = runVersionWarning(o.run)
+  if (vw) console.warn(vw)
   const format = o.format || 'full'
   if (!FORMATS[format]) throw new Error(`--format 只能是 ${Object.keys(FORMATS).join('、')}，收到 ${o.format}`)
   const skillFile = FORMATS[format].skill()
@@ -1892,4 +1899,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
