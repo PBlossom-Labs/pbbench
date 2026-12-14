@@ -117,6 +117,8 @@ async function main() {
 
   let R = null
   await section('旧版全盘题流水线：ask → grade → judge → report（A02、B01）', async () => {
+    // 旧 D3 全盘流程，PBB 不再维护；给了 PBB_DEVSET 也默认跳过，要跑显式设 PBB_SELFTEST_D3=1
+    if (process.env.PBB_SELFTEST_D3 !== '1') throw new Need('开关 PBB_SELFTEST_D3=1', '旧 D3 全盘流程的自测默认不跑（PBB 不再维护这条流程）')
     // ---- 3. ask：五个假系统 ----
     for (const sys of fs.readdirSync(FIX).sort()) {
       const ids = fs.readdirSync(path.join(FIX, sys)).map((f) => f.replace(/\.md$/, '')).join(',')
@@ -420,7 +422,7 @@ async function main() {
     })
     const R2 = E.cmdReport({ run: RUN })
     check('报告：两评委条目级一致率、三层得分率、满分率、字数相关、第二轮记法；旧版全盘题字段照旧', () => {
-      if (!R) throw new Need('旧版全盘题集（DEV-SET.md）', '这条连带核旧版全盘题的报告字段，全盘题那段跳过了')
+      if (!R) throw new Need(process.env.PBB_SELFTEST_D3 === '1' ? '旧版全盘题集（DEV-SET.md）' : '开关 PBB_SELFTEST_D3=1', '这条连带核旧版全盘题的报告字段，全盘题那段跳过了')
       const v = R2.v04
       assert(v && v.judges.join() === 'opus,sonnet')
       const ag = v.agreement['opus vs sonnet']
