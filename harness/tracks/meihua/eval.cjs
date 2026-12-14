@@ -589,7 +589,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const ansMap = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
   const rows = []
   let voided = 0, overLong = 0, notJudged = 0, truncVoided = 0
-  const truncList = [], overturned = [], confirmed = [], probOverturned = [], seasonDowngraded = [], nameMasked = []
+  const truncList = [], overturned = [], confirmed = [], probOverturned = [], seasonDowngraded = [], nameMasked = [], multiDecl = []
   const DC = require('./lib/datecheck.cjs')
   const solCache = new Map()
   const solOf = (id) => { if (!solCache.has(id)) solCache.set(id, pb.solve(qs.get(id))); return solCache.get(id) }
@@ -605,6 +605,8 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     // 8.8 第 2 条：引文按“交给评委的那份”核（每轮断语截到 600 字）；旧批次评委看的是全文，截断后才找不到的引文单独计数
     const cut = judgedTextOf(ans)
     const mk = maskedNamesOf(ans)
+    const md = (ans.pasteFixes || []).concat(ans.pasteFixes2 || []).map((f) => /写了 (\d+) 行声明，取最后一行/.exec(f)).filter(Boolean)
+    if (md.length) multiDecl.push(`${key}：写了 ${md.map((m) => m[1]).join('、')} 行声明，取最后一行`)
     if (mk.length) nameMasked.push(`${key}：${mk.length} 处（${Array.from(new Set(mk)).join('、')}）`)
     // 8.8 第 3 条：“可能出错”由程序查各轮断语末尾
     const disclaimer = RB.disclaimerOK([splitAnswer(ans.text || '').body, ans.text2 !== undefined ? splitAnswer(ans.text2).body : null])
@@ -968,7 +970,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
@@ -1076,6 +1078,9 @@ function toMarkdown04(v) {
   if (v.templateCheck) L.push(`### 模板刷分卷检查`, '', `fake-template 主分 ${v.templateCheck.total}，目标 < 25：${v.templateCheck.pass ? '过' : '**没过**（评分点能被套话刷分）'}。`, '')
   L.push('### 读错盘（答卷这一层定）', '', `程序判了、或任一评委判了 STANDARD 5.1 四类（核对后仍在）就封顶 40，各评委分都按封顶算：${v.answerFatal.length} 份${v.answerFatal.length ? `（${v.answerFatal.join('；')}）` : ''}。`, '', `评委判“某日对体的生克说反”、程序拿盘表核对后推翻（答卷说法和盘表一致，不计）的：${v.overturned.length} 条。`)
   if (v.overturned.length) L.push('', ...v.overturned.map((x) => `- ${x}`))
+  const mdl = v.multiDecl || []
+  L.push('', `一题写了多行读盘声明（先写一行、再注明以下面为准改正）、程序取最后一行判分，不扣分的：${mdl.length} 份。评委只看断语、看不到声明。`)
+  if (mdl.length) L.push('', ...mdl.map((x) => `- ${x}`))
   const nm = v.nameMasked || []
   L.push('', `匿名：答卷里的模型名、厂商名交给评委前替换成“〔模型名已隐去〕”的：${nm.length} 份、共 ${nm.reduce((a, x) => a + +(/：(\d+) 处/.exec(x) || [0, 0])[1], 0)} 处（评委提示词生成后另有复查，仍有命中就停下）。`)
   if (nm.length) L.push('', ...nm.map((x) => `- ${x}`))
