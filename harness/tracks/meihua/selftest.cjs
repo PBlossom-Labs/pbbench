@@ -704,6 +704,51 @@ async function main() {
       for (const r of rp) { assert(!ex.find((q) => q.id === r.replaces), r.replaces); assert.strictEqual(ex.findIndex((q) => q.id === r.id), base.findIndex((q) => q.id === r.replaces)) }
       assert.strictEqual(new Set(ex.map((q) => q.id)).size, 60)
     })
+    if (fs.existsSync(E.FILES.EXAM_RUBRIC)) {
+      const AQ = E.allQuestions()
+      check('考试题评分点：60 题全读到（附录不读），题号、报数、时刻、问题和考试题一一对上，表下合计与程序复算一致，盘面块和 PB 半盘逐字一致', () => {
+        const xs = Array.from(AQ.values()).filter((q) => q.set === 'exam')
+        assert.strictEqual(xs.length, 60)
+        for (const r of rp) assert(!AQ.get(r.replaces) || AQ.get(r.replaces).set !== 'exam', r.replaces)
+        const warn = xs.flatMap((q) => q.warnings.map((w) => `${q.id}：${w}`)); assert.deepStrictEqual(warn, [])
+        const { boardText } = require('./lib/prompt.cjs')
+        for (const q of xs) assert.strictEqual(q.boardRaw.trim(), boardText(pb.solve(q), '半盘').trim(), q.id)
+      })
+      check('评委另知去掉 PB 分数（未舍入、离线距离、封顶值），留下档次、方向、走势、贴线和本题说明', () => {
+        for (const q of Array.from(AQ.values()).filter((x) => x.set === 'exam')) { const t = RB.judgeNoteForJudge(q.judgeNote); assert(!/未舍入|\d\.\d{3}/.test(t) && /PB 档次/.test(t), `${q.id}：${t}`) }
+      })
+      // 假答卷走一遍考试题：ask（web-short，mock）→ grade → judge（mock 逐条评委）→ report
+      const RUNX = 'selftest-exam', dX = path.join(RUNS, RUNX), mockX = path.join(RUNS, 'selftest-exam-mock')
+      fs.rmSync(dX, { recursive: true, force: true }); fs.mkdirSync(mockX, { recursive: true })
+      const ids = ['A10', 'B25', 'Q07']
+      try {
+        for (const id of ids) {
+          const q = AQ.get(id), sol = pb.solve(q), T = sol.truth.tiyong, st = T.season, c = sol.truth.conclusion
+          const line = `体=${T.ti.pos}${T.ti.gua}${T.ti.wuxing}｜用=${T.yong.pos}${T.yong.gua}${T.yong.wuxing}｜本=${T.rel_ben}｜体互=${T.rel_ti_hu}｜用互=${T.rel_yong_hu}｜变=${T.rel_bian}｜四令=${st.year}${st.month}${st.day}${st.hour}｜方向=${c.direction}｜走势=${c.trend}｜应期=1月1日前后`
+          fs.writeFileSync(path.join(mockX, `${id}.md`), `【断语】\n${id} 的测试断语，方向${c.direction}。这是按梅花易数体系的推断，可能出错。\n\n【读盘声明】\n${line}\n`)
+        }
+        await E.cmdAsk({ run: RUNX, system: 'api-x', provider: 'mock', mock: mockX, ids: ids.join(','), format: 'web-short', search: 'off', thinking: 'off' })
+        const G = E.cmdGrade({ run: RUNX })
+        let prompts = []
+        const judge = (messages, meta) => {
+          const p = messages[0].content; prompts.push(p)
+          const q = AQ.get(meta.id)
+          const blocks = Array.from(p.matchAll(/<answer id="(\w+)">\n([\s\S]*?)\n<\/answer>/g))
+          return JSON.stringify({ answers: blocks.map(([, id2, ans]) => ({ id: id2, items: q.items.map((it) => { const hit = it.points > 0 && it.n % 2 === 1; return { n: it.n, hit, quote: hit ? Array.from(ans.replace(/【[^】]+】/g, '').trim()).slice(0, 10).join('') : '' } }), fatal_errors: [], against_source: [], E: 3, direction_deviation: { deviates: false, listed_reason_ok: false, quote: '' }, note: 'mock' })) })
+        }
+        for (const name of ['opus', 'sonnet']) await E.cmdJudge({ run: RUNX, provider: 'mock', mock: judge, model: `mock-${name}`, judgeName: name })
+        const rep = E.cmdReport({ run: RUNX })
+        check('考试题假答卷走通：答卷 set＝exam、评委提示词带评分点和去分数的“评委另知”，报告出“考试题”主分', () => {
+          assert(G.every((g) => g.set === 'exam' && g.A.pass), JSON.stringify(G.map((g) => [g.id, g.set, g.A.fatal])))
+          assert.strictEqual(prompts.length, ids.length * 2)
+          for (const p of prompts) assert(p.includes('【评分点】') && p.includes('评委另知：PB 档次') && !/未舍入/.test(p))
+          const md = fs.readFileSync(path.join(dX, 'report.md'), 'utf8')
+          assert(/## 考试题（v0\.2\.1；考试题，排名用）/.test(md), md.slice(0, 300))
+          const tot = rep.v04.systems['api-x'].total
+          assert(typeof tot === 'number' && tot > 0 && tot < 100, String(tot))
+        })
+      } finally { fs.rmSync(mockX, { recursive: true, force: true }); fs.rmSync(dX, { recursive: true, force: true }) }
+    }
     check('leak-check：考试题的盘、报数、时刻、问题原文都不在跟踪文件、待提交文件和 git 历史里（leakAllow 之外）', () => {
       const r = E.cmdLeakCheck({ noThrow: true })
       assert.strictEqual(r.bad.length, 0, r.bad.map((h) => `${h.id} ${h.kind} ${h.where}`).join('；'))

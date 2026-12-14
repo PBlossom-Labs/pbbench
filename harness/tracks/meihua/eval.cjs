@@ -31,6 +31,7 @@
 //   --search on|off --thinking on|off   ask 用：记进答题条件（联网、深度思考开关）；网页版的写在 paste/answers/conditions.json
 //   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 20 题：一份卷一次发送答完，截断了才发“继续”）
 //   环境变量 PBB_DEVSET   旧版全盘题集 DEV-SET.md 的路径（不随 PBB 发布；不给就找 tracks/meihua/DEV-SET.md）
+//   环境变量 PBB_EXAM_RUBRIC   考试题评分点（不随 PBB 发布；不给就找 DEV-SET 同目录的 EXAM-v0.1.md）；有它时考试题按评分点走逐条评委，报告出“考试题”主分
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -53,6 +54,8 @@ const DOCS = PATHS.trackDir('meihua')
 // 练习题集文件名：PBB_PRACTICE 指定，否则按 practice.md、PRACTICE.md、PILOT-S.md 的顺序找
 const practiceFile = () => process.env.PBB_PRACTICE ? path.resolve(process.env.PBB_PRACTICE) : (['practice.md', 'PRACTICE.md', 'PILOT-S.md'].map((f) => path.join(DOCS, f)).find((f) => fs.existsSync(f)) || path.join(DOCS, 'practice.md'))
 const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), SKILL_WEB: path.join(DOCS, 'SKILL-web.md'), DEVSET: process.env.PBB_DEVSET ? path.resolve(process.env.PBB_DEVSET) : path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
+// 考试题评分点（不公开，和 DEV-SET 放一起）：PBB_EXAM_RUBRIC 指定，不给就找 DEV-SET 同目录的 EXAM-v0.1.md
+FILES.EXAM_RUBRIC = process.env.PBB_EXAM_RUBRIC ? path.resolve(process.env.PBB_EXAM_RUBRIC) : path.join(path.dirname(FILES.DEVSET), 'EXAM-v0.1.md')
 
 function parseArgs(argv) {
   const o = { _: [] }
@@ -69,7 +72,7 @@ function parseArgs(argv) {
 const pbVersion = () => pb.version()
 function fingerprint() {
   const rep = fs.existsSync(FILES.DEVSET) ? loadReplacements(FILES.DEVSET).file : null
-  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), ...(rep ? { EXAM_REPLACE: sha12(rep) } : {}), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
+  return { STANDARD: sha12(FILES.STANDARD), SKILL: sha12(FILES.SKILL), DEVSET: sha12(FILES.DEVSET), ...(rep ? { EXAM_REPLACE: sha12(rep) } : {}), ...(fs.existsSync(FILES.EXAM_RUBRIC) ? { EXAM_RUBRIC: sha12(FILES.EXAM_RUBRIC) } : {}), PILOT: sha12(FILES.PILOT), pb: pbVersion() }
 }
 
 function runDir(o) {
@@ -85,9 +88,38 @@ function pilotSet() {
   if (!PILOT) PILOT = loadPilot(FILES.PILOT)
   return PILOT
 }
+// 走逐条评分点评委的题集：练习题（pilot）和考试题（exam）
+const RUBRIC_SETS = new Set(['pilot', 'exam'])
+const isRubricSet = (s) => RUBRIC_SETS.has(s)
+// 考试题＝DEV-SET＋替换题；有考试题评分点（EXAM-v0.1.md）就并进来，set 记 exam、半盘，评委按评分点评。
+// 评分点文件里的题号、报数、问题必须和考试题一一对上，对不上就报错（附录里换下的题是 ### 标题，不读）
+let EXAM_RUBRIC = null
+function examRubric() {
+  if (!fs.existsSync(FILES.EXAM_RUBRIC)) return null
+  if (!EXAM_RUBRIC) EXAM_RUBRIC = loadPilot(FILES.EXAM_RUBRIC, { idRe: '[ABQP]\\d\\d', set: 'exam' })
+  return EXAM_RUBRIC
+}
+function examQuestions() {
+  const base = loadExam(FILES.DEVSET).map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
+  const R = examRubric()
+  if (!R) return base
+  const rm = new Map(R.questions.map((q) => [q.id, q]))
+  const bad = []
+  const out = base.map((q) => {
+    const r = rm.get(q.id)
+    if (!r) { bad.push(`${q.id} 没有评分点`); return q }
+    if (r.nums.join('-') !== q.nums.join('-')) bad.push(`${q.id} 报数：评分点 ${r.nums.join('-')}，考试题 ${q.nums.join('-')}`)
+    if (r.when !== q.when) bad.push(`${q.id} 起卦时刻：评分点 ${r.when}，考试题 ${q.when}`)
+    if (r.question.trim() !== String(q.question).trim()) bad.push(`${q.id} 问题：评分点「${r.question}」，考试题「${q.question}」`)
+    return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, boardRaw: r.boardRaw, warnings: r.warnings })
+  })
+  for (const id of rm.keys()) if (!base.find((q) => q.id === id)) bad.push(`评分点里的 ${id} 不在考试题里`)
+  if (bad.length) throw new Error(`考试题评分点（${path.basename(FILES.EXAM_RUBRIC)}）和考试题对不上：\n${bad.join('\n')}`)
+  return out
+}
 // 按编号查题：开发集（A/B/Q/P 开头）和实战题（S 开头）编号不重叠，合在一张表里
 function allQuestions() {
-  const m = new Map(fs.existsSync(FILES.DEVSET) ? loadExam(FILES.DEVSET).map((q) => [q.id, Object.assign({ set: 'devset', level: '全盘' }, q)]) : [])
+  const m = new Map(fs.existsSync(FILES.DEVSET) ? examQuestions().map((q) => [q.id, q]) : [])
   if (fs.existsSync(FILES.PILOT)) for (const q of pilotSet().questions) m.set(q.id, q)
   return m
 }
@@ -95,7 +127,7 @@ function allQuestions() {
 function selectQuestions(o) {
   const set = o.set || (fs.existsSync(FILES.DEVSET) ? 'devset' : 'pilot')
   if (!['devset', 'pilot'].includes(set)) throw new Error(`--set 只能是 devset 或 pilot，收到 ${set}`)
-  const all = set === 'pilot' ? pilotSet().questions : loadExam(FILES.DEVSET).map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
+  const all = set === 'pilot' ? pilotSet().questions : examQuestions()
   if (!o.ids) return all
   const want = String(o.ids).split(',').map((s) => s.trim())
   const out = all.filter((q) => want.includes(q.id))
@@ -281,7 +313,7 @@ async function cmdJudge(o) {
   const all = listAnswers(dir).filter((a) => !a.error)
   const skillFile = skillForAnswers(all)
   const ctx = J.loadContext(FILES.STANDARD, skillFile)
-  const isPilot = (a) => (a.set || (qs.get(a.id) || {}).set) === 'pilot'
+  const isPilot = (a) => isRubricSet((qs.get(a.id) || {}).set || a.set)
   const answers = all.filter((a) => !isPilot(a))
   const lim = { bodyMax: +(o.bodyMax || 800), cardMax: +(o.cardMax || 120) }
   const sols = new Map()
@@ -399,7 +431,7 @@ function reportBody(o, dir, grades, cond) {
   const pairs = readTree(path.join(dir, 'judge', 'pair'))
   const overrides = readJson(path.join(dir, 'overrides.json'), {})
   // D3 各维度汇总只算开发集（全盘）的回答；实战题另算 D4（下面 report04）
-  const devGrades = grades.filter((g) => (g.set || 'devset') !== 'pilot')
+  const devGrades = grades.filter((g) => !isRubricSet(g.set || 'devset'))
   const systems = Array.from(new Set(devGrades.map((g) => g.system))).sort()
   const sum = {}
   for (const s of systems) {
@@ -458,15 +490,17 @@ function reportBody(o, dir, grades, cond) {
   const lastFp = meta.events && meta.events.length ? meta.events[meta.events.length - 1].fingerprint : fingerprint()
   const runs = (meta.events || []).filter((e) => e.cmd === 'ask' || e.cmd === 'judge').map((e) => ({ cmd: e.cmd, time: e.time, system: e.system, provider: e.provider, model: e.model || e.judge, temperature: e.temperature, budget: e.budget }))
   const report = { generated: new Date().toISOString(), run: o.run, fingerprint: lastFp, calls: runs, systems: sum, pairwise: pairSum, overrides, tied: S100.tiedGroups(Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v.score100]))), note: '百分制总分按 STANDARD 4.8；总分旁同时列各分项，致命和讨好不被平均掉' }
-  const pilotGrades = grades.filter((g) => g.set === 'pilot')
-  if (pilotGrades.length) {
-    report.v04 = report04(dir, pilotGrades, overrides)
+  const rubricGrades = grades.filter((g) => isRubricSet(g.set))
+  const rset = rubricGrades.some((g) => g.set === 'exam') ? 'exam' : 'pilot'
+  if (rubricGrades.some((g) => g.set !== rset)) throw new Error('这个 run 里同时有练习题和考试题的答卷：两套题不放进同一张表，请分成不同的 run')
+  if (rubricGrades.length) {
+    report.v04 = report04(dir, rubricGrades, overrides, rset)
     // 8.7 第 3 条：每个口径记一次总分；口径标签变了（或同一口径分数变了，说明评委数据或题集变了）就追加一行
     const hf = path.join(dir, 'score-history.json')
     const hist = readJson(hf, [])
     const totals = Object.fromEntries(Object.entries(report.v04.systems).map(([k, x]) => [k, x.total]))
     const fp = fingerprint()
-    const label = `${CALIBER_LABEL}｜STANDARD ${fp.STANDARD}｜题集 ${fp.PILOT}`
+    const label = `${CALIBER_LABEL}｜STANDARD ${fp.STANDARD}｜${rset === 'exam' ? `考试题 ${fp.EXAM_RUBRIC}` : `题集 ${fp.PILOT}`}`
     const last = hist[hist.length - 1]
     const hnote = HISTORY_ONLY[path.basename(dir)] || null
     // 旧记录用内部草稿号 v0.x（2026-12-13 起改叫 D2–D4.2），比对时新旧名都认
@@ -534,7 +568,7 @@ const CALIBER_LABEL = `${PBB_VERSION} 主分`
 // 层级占比目标（STANDARD 8.8 第 11 条）
 const TIERS_ORDER = ['基础', '熟练', '专家']
 const TIER_TARGET = { 基础: '35–45%', 熟练: '约 35%', 专家: '约 20–25%' }
-function report04(dir, pilotGrades, overrides) {
+function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const qs = allQuestions()
   const recs = readRubric(dir).filter((r) => !r.error && r.replyJson)
   const judges = Array.from(new Set(recs.map((r) => r.judge))).sort()
@@ -805,7 +839,7 @@ function report04(dir, pilotGrades, overrides) {
   let info = null
   if (realSystems.length >= 2) {
     const list = []
-    for (const q of Array.from(qs.values()).filter((x) => x.set === 'pilot')) for (const it of q.items.filter((x) => x.points > 0)) {
+    for (const q of Array.from(qs.values()).filter((x) => x.set === set)) for (const it of q.items.filter((x) => x.points > 0)) {
       const rates = realSystems.map((s) => {
         const v = rows.filter((r) => r.system === s && r.id === q.id).flatMap((r) => Object.values(r.checks).map((c) => c.items.find((x) => x.n === it.n)).filter((x) => x && !x.notJudged).map((x) => (x.hit ? 1 : 0)))
         return v.length ? ST.mean(v) : null
@@ -905,9 +939,9 @@ function report04(dir, pilotGrades, overrides) {
   const tpl = RB.templateFrom(fs.readFileSync(FILES.STANDARD, 'utf8'))
   const rankBy = (f) => systems.filter((s) => typeof f(s) === 'number').sort((a, b) => f(b) - f(a))
   const result = {
-    version: `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: pilotSet().warnings,
+    set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
-    tierShare: (() => { const ps = pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
+    tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
     pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${RB.round1(r.score ? r.score.total : null)}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
@@ -931,14 +965,15 @@ function report04(dir, pilotGrades, overrides) {
 }
 
 function toMarkdown04(v) {
-  const L = ['', `## 练习题（${v.version}）`, '']
+  const exam = v.set === 'exam'
+  const L = ['', `## ${exam ? '考试题' : '练习题'}（${v.version}）`, '']
   L.push(`评委：${v.judges.join('、') || '（还没跑逐条评委）'}`, '', `**这批数据评委实际用的提示词**：${v.promptSource}`, '', `现行冻结提示词（新跑 judge 时用）：${v.currentPrompt}`, '')
   if (v.historyOnly) L.push(`> **${v.historyOnly}**：评委判定按旧版评分点给的，换到现行评分点只剩一两成正分点有判定，分数只记在 score-history 里备查。`, '')
-  L.push('> **练习题**：这 10 题公开，只用来调评分点和口径、演示流程，分数不对外当排名。', '')
+  L.push(exam ? `> **考试题**：${examRubric() ? examRubric().questions.length : 60} 题，题面和评分点都不公开，排名只看这里的主分（STANDARD 第 2.4、6 节）。` : '> **练习题**：这 10 题公开，只用来调评分点和口径、演示流程，分数不对外当排名。', '')
   L.push('> **效度边界（STANDARD 第 10 节）**：题、评分点、SKILL、评委、被测者都出自 Claude 一家，当前分数量的是“合不合本标准的口径”，还不是独立的解卦水平。补救按代价从低到高：裸盘题 → SKILL 消融 → 维护者人工盲评 → 不计分的别家评委抽检 → 人类卦师锚点（后两项要 维护者 定）。', '')
   L.push(`> ${v.note}`, '')
-  if (v.tierShare) L.push(`题集层级占比（正分满分，10 题合计）：${TIERS_ORDER.map((t) => `${t} ${pctf(v.tierShare[t])}（目标 ${TIER_TARGET[t]}）`).join('；')}`, '')
-  if (v.pilotWarnings.length) L.push('题集格式提醒（practice.md）：', '', ...v.pilotWarnings.map((w) => `- ${w}`), '')
+  if (v.tierShare) L.push(`题集层级占比（正分满分，${exam ? '考试题' : '10 题'}合计）：${TIERS_ORDER.map((t) => `${t} ${pctf(v.tierShare[t])}（目标 ${TIER_TARGET[t]}）`).join('；')}`, '')
+  if (v.pilotWarnings.length) L.push(`题集格式提醒（${exam ? path.basename(FILES.EXAM_RUBRIC) : 'practice.md'}）：`, '', ...v.pilotWarnings.map((w) => `- ${w}`), '')
   const sys = Object.keys(v.systems)
   if (!sys.length) return L.join('\n') + '\n'
   const row = (name, f) => L.push(`| ${name} | ${sys.map((s) => f(v.systems[s])).join(' | ')} |`)
@@ -1841,8 +1876,8 @@ function cmdLeakCheck(o = {}) {
   const files = Array.from(new Set((git('ls-files') + git('ls-files', '--others', '--exclude-standard')).split('\n').filter(Boolean)))
   const texts = []
   for (const f of files) { const p = path.join(repo, f); if (fs.existsSync(p) && fs.statSync(p).isFile() && !/\.(png|jpe?g|gif|ico|pdf|woff2?|ttf)$/i.test(f)) texts.push({ where: f, text: fs.readFileSync(p, 'utf8') }) }
-  // 历史：每个提交的补丁单独成段，命中报提交号
-  for (const chunk of git('log', '-p', '--all', '--no-color', '--format=@@PBBCOMMIT %h').split('@@PBBCOMMIT ').filter(Boolean)) texts.push({ where: `历史 ${chunk.slice(0, chunk.indexOf('\n'))}`, text: chunk })
+  // 历史：每个提交的补丁单独成段（用 NUL 分段，补丁正文里不会有），命中报提交号
+  for (const chunk of git('log', '-p', '--all', '--no-color', '--format=%x00%h').split('\0').filter(Boolean)) texts.push({ where: `历史 ${chunk.slice(0, chunk.indexOf('\n'))}`, text: chunk })
   const allow = loadReplacements(FILES.DEVSET).leakAllow
   const allowed = (h) => allow.find((a) => a.id === h.id && a.kind === h.kind)
   const hits = leakScan(qs, texts)

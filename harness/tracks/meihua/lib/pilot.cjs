@@ -23,7 +23,8 @@ function parseRow(line) {
   }
 }
 
-function loadPilot(file) {
+// opts.idRe：题号的正则（练习题 S\d\d；考试题 [ABQP]\d\d）；opts.set：题的 set 名。只读“## 题号　标题”小节，### 开头的附录题不读
+function loadPilot(file, { idRe = 'S\\d\\d', set = 'pilot' } = {}) {
   if (!require('fs').existsSync(file)) throw new (require('../../../core/need.cjs').Need)('题集文件', `没找到 ${file}（历史稿不随 PBB 发布）`)
   const text = fs.readFileSync(file, 'utf8')
   const out = []
@@ -31,10 +32,13 @@ function loadPilot(file) {
   // 每题一个“## Sxx　标题”小节，到下一个 ## 为止
   const secs = text.split(/\n(?=## )/)
   for (const sec of secs) {
-    const h = /^## (S\d\d)[\s　]+(.+)$/m.exec(sec)
+    const h = new RegExp(`^## (${idRe})[\\s　]+(.+)$`, 'm').exec(sec)
     if (!h) continue
     const id = h[1]
-    const q = { id, title: h[2].trim(), set: 'pilot', items: [], warnings: [] }
+    const q = { id, title: h[2].trim(), set, items: [], warnings: [] }
+    // 考试题：“**评委另知**：…”一行只给评委（PB 档次、贴线、本题特别说明）
+    const jn = /^\*\*评委另知\*\*：(.+)$/m.exec(sec)
+    if (jn) q.judgeNote = jn[1].trim()
     const meta = /^- 盘：(全盘|半盘|裸盘)，(一轮|两轮)；报数 (\d+-\d+-\d+)/m.exec(sec)
     if (!meta) throw new Error(`${id} 找不到“- 盘：半盘，一轮；报数 …”一行`)
     q.level = meta[1]
@@ -87,7 +91,7 @@ function loadPilot(file) {
     // 表下“正分合计 N”“基础/熟练/专家 各 a/b/c 分”：和程序数的对一对
     const decl = /正分合计 (\d+)/.exec(sec)
     if (decl && +decl[1] !== q.posTotal) q.warnings.push(`表下写正分合计 ${decl[1]}，程序数出 ${q.posTotal}`)
-    const tiers = /基础\/熟练\/专家 各 (\d+)\/(\d+)\/(\d+) 分/.exec(sec)
+    const tiers = /基础\/熟练\/专家 (?:各 )?(\d+)\/(\d+)\/(\d+) 分/.exec(sec)
     q.tierTotals = Object.fromEntries(TIERS.map((t) => [t, q.items.filter((x) => x.points > 0 && x.tier === t).reduce((a, x) => a + x.points, 0)]))
     if (tiers) {
       const want = { 基础: +tiers[1], 熟练: +tiers[2], 专家: +tiers[3] }

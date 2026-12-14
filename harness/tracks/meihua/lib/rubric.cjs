@@ -90,6 +90,17 @@ function itemsText(q) {
 
 // 8.8 第 4 条：一次一道题、3–6 份打乱的回答。answers＝[{ id, text }]；只给 answerText 时当一份（id A）
 function answersBlock(answers) { return answers.map((a) => `<answer id="${a.id}">\n${a.text}\n</answer>`).join('\n\n') }
+// 考试题“评委另知”给评委前去掉 PB 的分数（未舍入分、离线距离、封顶值）：评委只看公开盘面＋档次、方向、走势、贴线（STANDARD 7.2）
+function judgeNoteForJudge(t) {
+  if (!t) return ''
+  const out = String(t)
+    .replace(/；未舍入 [\d.]+(（[^）]*）)?/g, '')
+    .replace(/，离 [\d.]+ 线 [\d.]+，/g, '；')
+    .replace(/，贴 ([\d.]+) 线（差 [\d.]+）/g, '；贴 $1 线')
+    .replace(/封顶 [\d.]+(（未封顶约 [\d.]+）)?/g, '封顶')
+  if (/\d\.\d{3,}|未舍入|封顶 \d|差 0\.\d/.test(out)) throw new Error(`评委另知里还有 PB 分数，没去干净：${out}`)
+  return out
+}
 function rubricPrompt(ctx, q, { boardFull, answerText, answers, direction }) {
   if (!answers) answers = [{ id: 'A', text: answerText }]
   const turns = [`第一轮：${q.question}`]
@@ -97,7 +108,8 @@ function rubricPrompt(ctx, q, { boardFull, answerText, answers, direction }) {
   return fill(ctx.tpl, Object.assign({
     level: q.level || '全盘',
     level_note: q.level === '半盘' ? '，没有分数、档次、走势、结论正文' : q.level === '裸盘' ? '，只有起卦时刻、四柱、本卦和动爻' : '',
-    board_full: boardFull, user_turns: turns.join('\n'), items: itemsText(q), answer_text: answers.map((a) => a.text).join('\n\n'), answers: answersBlock(answers), answer_count: answers.length,
+    // 考试题的“评委另知”（PB 档次、贴线、本题特别说明）接在盘面后，只给评委
+    board_full: q.judgeNote ? `${boardFull}\n评委另知：${judgeNoteForJudge(q.judgeNote)}` : boardFull, user_turns: turns.join('\n'), items: itemsText(q), answer_text: answers.map((a) => a.text).join('\n\n'), answers: answersBlock(answers), answer_count: answers.length,
     direction, turn2_rule: q.turn2 ? TURN2_RULE : '', turn2_json: q.turn2 ? TURN2_JSON : '',
     rubric_E: ctx.rubricE,
   }, ctx.skillVars))
@@ -382,4 +394,4 @@ function probabilityOnlyClaim(x, answerFull) {
   return nums.every((n) => ps.has(n))
 }
 
-module.exports = { declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
+module.exports = { judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
