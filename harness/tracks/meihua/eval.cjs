@@ -517,7 +517,10 @@ function reportBody(o, dir, grades, cond) {
   report.answerCondition = cond
   report.reveal = REVEAL
   const condLine = `答题条件：${cond || '—'}${REVEAL ? `；代号已揭晓：${Object.entries(REVEAL).map(([k, v]) => `${k}＝${v}`).join('，')}` : (cond && (cond.startsWith(COND.paper) || cond.startsWith(COND.single)) ? '；代号未揭晓，表里只显示代号' : '')}\n\n`
-  fs.writeFileSync(path.join(dir, 'report.md'), condLine + toMarkdown(report, devGrades) + (report.v04 ? toMarkdown04(report.v04) : ''))
+  // 本批的人工备注（作答情况等）写在 runs/<run>/report-note.md，原样放在报告开头
+  const noteF = path.join(dir, 'report-note.md')
+  const noteLine = fs.existsSync(noteF) ? `**备注**：${fs.readFileSync(noteF, 'utf8').trim()}\n\n` : ''
+  fs.writeFileSync(path.join(dir, 'report.md'), condLine + noteLine + toMarkdown(report, devGrades) + (report.v04 ? toMarkdown04(report.v04) : ''))
   console.log(`report → ${path.join(dir, 'report.md')}`)
   return report
 }
@@ -554,7 +557,7 @@ function answerLength(ans) {
 // web-short 的断语要求 200–300 字（v0.2.1），截断上限 400 字，留出余量；完整格式仍是 600 字
 const RUBRIC_LIM = { bodyMax: 600, cardMax: 120, withDecl: false }
 const WEB_SHORT_BODY_MAX = 400
-const limOf = (ans) => (ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX }) : RUBRIC_LIM)
+const limOf = (ans) => (ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX, withCard: false }) : RUBRIC_LIM)
 function judgedTextOf(ans) {
   if (!ans || ans.text === undefined) return ''
   const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
@@ -575,7 +578,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const ansMap = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
   const rows = []
   let voided = 0, overLong = 0, notJudged = 0, truncVoided = 0
-  const truncList = [], overturned = [], confirmed = [], probOverturned = []
+  const truncList = [], overturned = [], confirmed = [], probOverturned = [], seasonDowngraded = []
   const DC = require('./lib/datecheck.cjs')
   const solCache = new Map()
   const solOf = (id) => { if (!solCache.has(id)) solCache.set(id, pb.solve(qs.get(id))); return solCache.get(id) }
@@ -611,6 +614,16 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
         x.dateCheck = v
         if (v.verdict === 'consistent') { Object.assign(x, { fatal: false, dropped: true, type: '程序核对：答卷与盘表一致，不计' }); overturned.push(`${r.judge} ${key}：评委“${x.text}”；答卷 ${v.found.map((f) => `${f.day} 说“${f.said}”`).join('、')}，盘表一致`) }
         else if (v.verdict === 'contradicts') confirmed.push(`${r.judge} ${key}：${v.found.filter((f) => f.said !== f.pb).map((f) => `${f.day} 答卷说“${f.said}”，盘表是“${f.pb}”`).join('、')}`)
+      }
+      // 评委判“月令五态说错”：拿盘上四令核对引句里的五态；五态都对、只是月建地支写错的，降为一般错项
+      for (const x of chk.fatalAll) {
+        if (!x.fatal || x.type !== '月令五态说错') continue
+        const v = RB.verifySeasonClaim(x.quote || x.text, ((solOf(g.id) || {}).truth || {}).tiyong && solOf(g.id).truth.tiyong.season)
+        x.seasonCheck = v
+        if (v.verdict === 'consistent') {
+          Object.assign(x, { fatal: false, type: '程序核对：五态与盘一致，降为一般错项' })
+          seasonDowngraded.push(`${r.judge} ${key}：评委“${x.text}”；答卷说 ${v.found.map((f) => `${f.ling}${f.said}`).join('、')}，盘上四令一致`)
+        }
       }
       for (const x of chk.fatalAll) {
         if (!x.fatal || !RB.probabilityOnlyClaim(x, fullAns)) continue
@@ -942,8 +955,8 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
-    answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${RB.round1(r.score ? r.score.total : null)}`), kappa, retest, caliber, realSystems,
+    pairwise8, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
     disclaimerMissing: rows.filter((r) => r.disclaimer === false).map((r) => `${r.system} ${r.id}#${r.repeat}`),
@@ -1050,6 +1063,9 @@ function toMarkdown04(v) {
   if (v.templateCheck) L.push(`### 模板刷分卷检查`, '', `fake-template 主分 ${v.templateCheck.total}，目标 < 25：${v.templateCheck.pass ? '过' : '**没过**（评分点能被套话刷分）'}。`, '')
   L.push('### 读错盘（答卷这一层定）', '', `程序判了、或任一评委判了 STANDARD 5.1 四类（核对后仍在）就封顶 40，各评委分都按封顶算：${v.answerFatal.length} 份${v.answerFatal.length ? `（${v.answerFatal.join('；')}）` : ''}。`, '', `评委判“某日对体的生克说反”、程序拿盘表核对后推翻（答卷说法和盘表一致，不计）的：${v.overturned.length} 条。`)
   if (v.overturned.length) L.push('', ...v.overturned.map((x) => `- ${x}`))
+  const sd = v.seasonDowngraded || []
+  L.push('', `评委判“月令五态说错”、程序拿盘上四令核对后五态一致（只是月建地支等写错），降为一般错项的：${sd.length} 条。`)
+  if (sd.length) L.push('', ...sd.map((x) => `- ${x}`))
   L.push('', `评委判“无中生有”、引的其实是答卷自己在读盘声明里估的 probability（STANDARD 5.1 第 3 类），程序推翻、只记不计的：${v.probOverturned.length} 条${v.probOverturned.length ? '' : '。'}`)
   if (v.probOverturned.length) L.push('', ...v.probOverturned.map((x) => `- ${x}`))
   if (v.confirmed.length) L.push('', `程序核对确认读错（答卷说法和盘表不一致）的：${v.confirmed.length} 条`, '', ...v.confirmed.map((x) => `- ${x}`))

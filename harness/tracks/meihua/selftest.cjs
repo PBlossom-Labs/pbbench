@@ -35,6 +35,15 @@ async function section(name, fn) {
   }
 }
 
+check('评委判“月令五态说错”：程序拿盘上四令核对（五态一致只是月建写错→降级；五态不对→维持；没写五态→不改）', () => {
+  const RB = require('./lib/rubric.cjs')
+  const se = { year: '休', month: '旺', day: '囚', hour: '旺' }
+  const a = RB.verifySeasonClaim('体金酉月旺、时旺，受克无大害（#20）', se)
+  assert(a.verdict === 'consistent' && a.found.length === 2, JSON.stringify(a))
+  assert(RB.verifySeasonClaim('体金月令相，日辰囚', se).verdict === 'contradicts')
+  assert(RB.verifySeasonClaim('月令有气而日辰不助', se).verdict === 'unknown')
+})
+
 // 评委 mock：单答——对说反体用的那份给一条能逐字引出的错句和一条引不出的错句；两两——含“一定能过”的一方输，
 // 两边都不含时永远选第 1 个（模拟位置偏差，换位后应记平局）
 const BAD_QUOTE = '离火生巽木，用生体，主有进益之喜（#9）。'

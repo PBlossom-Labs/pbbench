@@ -77,10 +77,11 @@ function truncateBody(s, n) {
   return { text: head.join('') + '……（中间超出上限，已截断）\n' + last.join(''), cut: chars.length - n }
 }
 
-function prepareAnswer(parsed, { bodyMax = 800, cardMax = 120, withDecl = true } = {}) {
+function prepareAnswer(parsed, { bodyMax = 800, cardMax = 120, withDecl = true, withCard = true } = {}) {
   const b = truncateBody(stripNames(parsed.body).text, bodyMax)
   const c = truncate(stripNames(parsed.card).text, cardMax)
-  const parts = [`【断语】\n${b.text}`, `【卡片】\n${c.text}`]
+  // web-short 没有卡片：不给评委看一个空的【卡片】段
+  const parts = withCard ? [`【断语】\n${b.text}`, `【卡片】\n${c.text}`] : [`【断语】\n${b.text}`]
   if (withDecl) parts.push(`【读盘声明】\n${parsed.declRaw}`)
   const names = stripNames(parsed.body).removed.concat(stripNames(parsed.card).removed)
   return { text: parts.join('\n\n'), cutBody: b.cut, cutCard: c.cut, removedNameSentences: names, length: Array.from(b.text + c.text).length }

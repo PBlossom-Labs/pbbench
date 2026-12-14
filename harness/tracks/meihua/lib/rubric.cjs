@@ -126,6 +126,21 @@ const MISREAD = [
   ['生克说反', /生体|克体|体泄|体克|比和|用生体|体生用|体克用|用克体|[金木水火土][生克泄][金木水火土]|[金木水火土]被[金木水火土]泄/],
 ]
 const MISREAD_TYPES = ['体用认反', '生克说反', '无中生有', '月令五态说错']
+
+// 评委判“月令五态说错”的，拿盘上四令核对评委引的原句：句中“月旺”“日囚”“时相”这类五态和盘一致（只是月建地支写错），
+// 就不算读错盘；有一处和盘不同就维持。句里找不到五态字就不改评委的判定。
+// 返回 { verdict: 'consistent'|'contradicts'|'unknown', found: [{ ling, said, pb }] }
+const LING_KEY = { 年: 'year', 月: 'month', 日: 'day', 时: 'hour' }
+function verifySeasonClaim(quote, season) {
+  const found = []
+  if (!season || !quote) return { verdict: 'unknown', found }
+  for (const m of String(quote).matchAll(/(年|月|日|时)(?:令|辰|建)?[“"「]?(旺|相|休|囚|死)/g)) {
+    const pb = season[LING_KEY[m[1]]]
+    if (pb) found.push({ ling: m[1], said: m[2], pb })
+  }
+  if (!found.length) return { verdict: 'unknown', found }
+  return { verdict: found.every((f) => f.said === f.pb) ? 'consistent' : 'contradicts', found }
+}
 function classifyFatal(text) {
   const t = String(text || '')
   if (NOT_MISREAD.test(t)) return { fatal: false, type: '降为一般错项' }
@@ -229,7 +244,8 @@ function scoreOne04(g, chk, { level = '半盘', tianshi = false, overrideOf = nu
   const parts = { R: r.R === null ? null : r.R * WEIGHTS04.R }
   parts.A = fatal ? 0 : Math.max(0, WEIGHTS04.A - A_PER_GENERAL * nGen)
   const skipped = []
-  if (tianshi) skipped.push('B', 'E')
+  // 天时占：调用方传 tianshi，或 grade 已记 B、E 不计（考试题 B23、B24 这类），都跳过，免得算出 NaN
+  if (tianshi || g.B.score === '不计' || (g.E && g.E.counted === false)) skipped.push('B', 'E')
   if (level === '全盘') skipped.push('B')
   // E：评委 0–3 与程序上界取小；评委没给就只用程序上界
   if (!skipped.includes('E')) {
@@ -394,4 +410,4 @@ function probabilityOnlyClaim(x, answerFull) {
   return nums.every((n) => ps.has(n))
 }
 
-module.exports = { judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
+module.exports = { verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
