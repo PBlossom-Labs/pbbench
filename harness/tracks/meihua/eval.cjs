@@ -26,6 +26,8 @@
 //   --judge-name NAME     评委名（judge 用，结果存 judge/rubric/<评委名>/；不给就用 --model）
 //   --pb 路径             用 PB 源码实算盘（等于设 PBB_PB_REPO）；不给就读 practice-boards.json
 //   --date YYYY-MM-DD --app 名字   import-paste 用：答题日期（默认今天）、分题版用的 App 名
+//   --level 半盘 --per-paper N    make-paste 用：所有题统一按这个盘面档位出；整卷每 N 题拆一份（PBB-paper-1.md、-2…）
+//   环境变量 PBB_DEVSET   旧版全盘题集 DEV-SET.md 的路径（不随 PBB 发布；不给就找 tracks/meihua/DEV-SET.md）
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -47,7 +49,7 @@ const { sha12, readJson, writeJson, readTree, pct, pctf, countBy, makeMetaLogger
 const DOCS = PATHS.trackDir('meihua')
 // 练习题集文件名：PBB_PRACTICE 指定，否则按 practice.md、PRACTICE.md、PILOT-S.md 的顺序找
 const practiceFile = () => process.env.PBB_PRACTICE ? path.resolve(process.env.PBB_PRACTICE) : (['practice.md', 'PRACTICE.md', 'PILOT-S.md'].map((f) => path.join(DOCS, f)).find((f) => fs.existsSync(f)) || path.join(DOCS, 'practice.md'))
-const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), DEVSET: path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
+const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS, 'SKILL.md'), DEVSET: process.env.PBB_DEVSET ? path.resolve(process.env.PBB_DEVSET) : path.join(DOCS, 'DEV-SET.md'), PILOT: practiceFile(), PILOT_V3: path.join(DOCS, 'PILOT-S.v3.md'), PILOT_V4: path.join(DOCS, 'PILOT-S.v4.md') }
 
 function parseArgs(argv) {
   const o = { _: [] }
@@ -1524,11 +1526,11 @@ const PASTE = require('./lib/paste.cjs')
 const PAPER_FILE = 'PBB-paper.md', TURN2_FILE = 'PBB-round2.md', PER_REPLY = 5
 const COND = { paper: '整卷文件', single: '分题（网页版手动）' }
 const answerCondition = (a) => a.answerCondition || (a.provider === 'import' ? '导入批次' : 'API')
-function paperText(qs) {
+function paperText(qs, part) {
   const skill = fs.readFileSync(FILES.SKILL, 'utf8')
   const prompt = require('./lib/prompt.cjs')
   const note = qs.map((q) => prompt.userMessage(q, pb.solve(q)).split('\n')[0]).find((l) => /^盘面档位/.test(l)) || ''
-  const L = ['# PBlossom Bench 梅花分项 · 整卷', '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
+  const L = [`# PBlossom Bench 梅花分项 · 整卷${part ? `（第 ${part.n} 份，共 ${part.of} 份）` : ''}`, '', '下面三部分依次是：答题规则、全部题目、作答方式。读完整份文件再开始作答。', '', '## 一、答题规则', '', skill.trim(), '', note ? `本卷所有题都按下面这种盘面档位给盘：\n${note}` : '', '', `## 二、题目（共 ${qs.length} 题）`, '']
   for (const q of qs) {
     const um = prompt.userMessage(q, pb.solve(q))
     const body = note && um.startsWith(note + '\n') ? um.slice(note.length + 1) : um
@@ -1552,10 +1554,19 @@ function turn2Text(qs) {
 }
 function cmdMakePaste(o) {
   const dir = runDir(o)
-  const qs = selectQuestions(Object.assign({ set: 'pilot' }, o))
+  let qs = selectQuestions(Object.assign({ set: 'pilot' }, o))
+  if (o.level) {
+    const LV = require('./lib/prompt.cjs').LEVELS
+    if (!LV.includes(o.level)) throw new Error(`--level 只能是 ${LV.join('、')}，收到 ${o.level}`)
+    qs = qs.map((q) => Object.assign({}, q, { level: o.level }))
+  }
+  const per = o.perPaper ? Number(o.perPaper) : 0
+  if (o.perPaper && !(Number.isInteger(per) && per > 0 && per % PER_REPLY === 0)) throw new Error(`--per-paper 要是 ${PER_REPLY} 的整数倍，收到 ${o.perPaper}`)
   const out = path.join(dir, 'paste')
   fs.mkdirSync(path.join(out, 'single'), { recursive: true }); fs.mkdirSync(path.join(out, 'answers'), { recursive: true })
-  fs.writeFileSync(path.join(out, PAPER_FILE), paperText(qs))
+  const parts = per && qs.length > per ? Array.from({ length: Math.ceil(qs.length / per) }, (_, i) => qs.slice(i * per, (i + 1) * per)) : [qs]
+  const paperFiles = parts.length > 1 ? parts.map((_, i) => PAPER_FILE.replace(/\.md$/, `-${i + 1}.md`)) : [PAPER_FILE]
+  parts.forEach((pq, i) => fs.writeFileSync(path.join(out, paperFiles[i]), paperText(pq, parts.length > 1 ? { n: i + 1, of: parts.length } : null)))
   if (qs.some((q) => q.turn2)) fs.writeFileSync(path.join(out, TURN2_FILE), turn2Text(qs))
   const files = []
   for (const q of qs) {
@@ -1565,21 +1576,21 @@ function cmdMakePaste(o) {
   }
   fs.writeFileSync(path.join(out, 'README.md'), [
     '# 手动答题', '',
-    `## 整卷（推荐）`, '', `1. 新开一个对话，把 \`${PAPER_FILE}\` 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
-    '2. 模型每条回复答 5 题后停下，发“继续”，直到它写【全部答完】。', `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。`,
+    `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。每份新开一个对话，照下面 1–2 步答完；${parts.length} 段对话依次复制，接在一起存进同一个 \`answers/A.md\`。`, ''] : []), `1. 新开一个对话，把 \`${parts.length > 1 ? 'PBB-paper-N.md' : PAPER_FILE}\` 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
+    '2. 模型每条回复答 5 题后停下，发“继续”，直到它写【全部答完】。', qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
     '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
     `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`。`, '',
     '## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
     '两种方式是不同的答题条件，不要放进同一个 run。', ''].join('\n'))
-  writeJson(path.join(out, 'manifest.json'), { ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply: PER_REPLY, skillSha12: sha12(FILES.SKILL), paper: PAPER_FILE, turn2File: TURN2_FILE, single: files, sep: PASTE.PASTE_SEP })
+  writeJson(path.join(out, 'manifest.json'), { ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply: PER_REPLY, skillSha12: sha12(FILES.SKILL), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
   logMeta(dir, { cmd: 'make-paste', ids: qs.map((q) => q.id) })
   console.log(`make-paste：${qs.length} 题 → ${out}`)
   return { out, ids: qs.map((q) => q.id) }
 }
 
 // 整段对话按【Sxx】【Sxx-2】切开。标记要在行首（可带 #、>、加粗）；像标记又不合格式的、题集里没有的题号都列出来，不猜
-const MARK_OK = /^[\s#>*_]*【\s*(S\d\d)\s*(?:[-－—–]\s*(2))?\s*】(?:\*\*|__)?[ \t]*(.*)$/
-const MARK_LIKE = /^[\s#>*_]*(?:[【\[［(（]\s*S\s*\d|S\d\d\s*(?:[-－—–]\s*2)?\s*[】\]］)）])/
+const MARK_OK = /^[\s#>*_]*【\s*([ABPQS]\d\d)\s*(?:[-－—–]\s*(2))?\s*】(?:\*\*|__)?[ \t]*(.*)$/
+const MARK_LIKE = /^[\s#>*_]*(?:[【\[［(（]\s*[ABPQS]\s*\d|[ABPQS]\d\d\s*(?:[-－—–]\s*2)?\s*[】\]］)）])/
 const USER_LINE = /^\s*(?:继续|请继续|继续。|继续吧|go on|continue)\s*$/i
 function splitTranscript(raw, ids) {
   const lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n')
@@ -1615,6 +1626,7 @@ function cmdImportPaste(o) {
   if (!fs.existsSync(base)) throw new Error(`${base} 不存在：先 make-paste，再把回答放进去`)
   const man = readJson(path.join(dir, 'paste', 'manifest.json'), null)
   const qs = allQuestions()
+  if (man && man.level) for (const id of man.ids) if (qs.has(id)) qs.set(id, Object.assign({}, qs.get(id), { level: man.level }))  // make-paste --level 出的卷，按出卷时的档位记
   const ids = man ? man.ids : Array.from(qs.keys()).filter((k) => /^S\d\d$/.test(k))
   const date = o.date && o.date !== true ? String(o.date) : new Date().toISOString().slice(0, 10)
   const prompt = require('./lib/prompt.cjs')
@@ -1628,7 +1640,7 @@ function cmdImportPaste(o) {
     if (probs.length) { report.unrecognized.push(`${code} ${q.id}#${repeat}：${probs.join('；')}`); return }
     const sol = pb.solve(q)
     const msgs = buildMessages(FILES.SKILL, q, sol, q.level || '全盘')
-    const rec = Object.assign({ id: q.id, repeat, system: code, set: 'pilot', level: q.level, rounds: q.turn2 ? 2 : 1, provider: 'paste', model: null,
+    const rec = Object.assign({ id: q.id, repeat, system: code, set: q.set || 'pilot', level: q.level, rounds: q.turn2 ? 2 : 1, provider: 'paste', model: null,
       answerCondition: cond, answeredOn: date, boardSource: 'PB boardText（带应期单位）', boardHasUnit: true, imported: src,
       userMessage: prompt.userMessage(q, sol), systemPromptSha12: crypto.createHash('sha256').update(msgs[0].content).digest('hex').slice(0, 12),
       text: r1.text, pasteFixes: r1.fixes }, extra)
