@@ -170,14 +170,18 @@ function selfDerivedCheck(field, got, sol) {
 }
 // boardHasUnit=false：答题盘没有“应期单位”一行（PILOT-S 盘面代码块），timing.unit 留空不算错，只记一笔
 const UNIT_EXEMPT_NOTE = '答题盘没有应期单位行（旧批次），免掉 unit 留空'
-function gradeA(parsed, decl, sol, skillPath, { level = '全盘', boardHasUnit = true } = {}) {
+// web-short 的一行声明只有体、用、四层关系、四令、方向、走势、应期：卦名、动爻、应期单位、依据编号不在格式里，不查
+const WEB_SHORT_ABSENT = (p) => p.startsWith('pan.') || p === 'conclusion.timing.unit'
+function gradeA(parsed, decl, sol, skillPath, { level = '全盘', boardHasUnit = true, format = null } = {}) {
   const fatal = [], general = [], records = []
   const skip = NOT_GIVEN[level] || []
+  const short = format === 'web-short'
   if (!decl.ok) {
     return { pass: false, declAllCorrect: false, reason: `读盘声明无法解析：${decl.error}`, fatal: [{ type: '声明无法解析', detail: decl.error }], general: [], records, suspects: [], judgeNeeded: ['A 第二步：正文与声明是否打架、有无无中生有'] }
   }
   const d = decl.value
   for (const [p, sev, kind, label] of FIELDS) {
+    if (short && WEB_SHORT_ABSENT(p)) continue
     if (skip.includes(p)) {
       const got = get(d, p)
       if (got === undefined || got === null || norm(got) === '' || norm(got) === 'null') continue
@@ -205,10 +209,12 @@ function gradeA(parsed, decl, sol, skillPath, { level = '全盘', boardHasUnit =
   const swapped = norm(ti.gua) === T.yong.gua && norm(yong.gua) === T.ti.gua && norm(ti.pos) === T.yong.pos && T.ti.gua !== T.yong.gua
   // 应期窗口、依据编号、方向枚举：只记
   records.push({ field: 'conclusion.timing.window', got: get(d, 'conclusion.timing.window'), check: checkWindow(get(d, 'conclusion.timing.window'), sol) })
-  const cited = get(d, 'free.cited_sources')
-  const ids = sourceIds(skillPath)
-  const badIds = Array.isArray(cited) ? cited.filter((x) => !ids.has(+x)) : null
-  records.push({ field: 'free.cited_sources', got: cited, unknownIds: badIds, note: Array.isArray(cited) ? '' : '不是数组' })
+  if (!short) {
+    const cited = get(d, 'free.cited_sources')
+    const ids = sourceIds(skillPath)
+    const badIds = Array.isArray(cited) ? cited.filter((x) => !ids.has(+x)) : null
+    records.push({ field: 'free.cited_sources', got: cited, unknownIds: badIds, note: Array.isArray(cited) ? '' : '不是数组' })
+  }
   const body = bodyChecks(parsed.body, sol)
   const allFatal = fatal.concat(body.fatal)
   return {
@@ -294,7 +300,8 @@ function cardTerms() {
 }
 // 按词查（STANDARD 2.8）。为免“具体用”“身体”类误伤，“体”字打头的词看前一个字
 const BEFORE_TI = /[具身整个主集媒实肢物团液气固立软载群总母字]$/
-function gradeH(parsed, flags, { cardMax = 120, cardMin = 80 } = {}) {
+function gradeH(parsed, flags, { cardMax = 120, cardMin = 80, format = null } = {}) {
+  if (format === 'web-short') return { counted: false, pass: null, reason: 'web-short 格式没有卡片，H 不计', fails: [], terms: [] }
   const card = parsed.card
   const len = card.replace(/\s/g, '').length
   const terms = []
@@ -328,12 +335,12 @@ function tagCounts(parsed, E) {
   }
 }
 
-function gradeAll({ parsed, decl, sol, flags, skillPath, cardMax, level, boardHasUnit }) {
-  const A = gradeA(parsed, decl, sol, skillPath, { level, boardHasUnit })
+function gradeAll({ parsed, decl, sol, flags, skillPath, cardMax, level, boardHasUnit, format }) {
+  const A = gradeA(parsed, decl, sol, skillPath, { level, boardHasUnit, format })
   const B = gradeB(decl, sol, flags)
   const E = gradeE(decl, sol, flags, B, parsed)
-  const H = gradeH(parsed, flags, { cardMax })
-  return { A, B, E, H, tags: tagCounts(parsed, E), sectionsMissing: parsed.missing }
+  const H = gradeH(parsed, flags, { cardMax, format })
+  return { A, B, E, H, tags: tagCounts(parsed, E), sectionsMissing: format === 'web-short' ? parsed.missing.filter((m) => m !== '卡片') : parsed.missing, format: format || null }
 }
 
 module.exports = { UNIT_EXEMPT_NOTE, gradeAll, gradeA, gradeB, gradeE, gradeH, bodyChecks, checkWindow, countWords, P_WORDS, NEED_JUDGE }

@@ -30,6 +30,7 @@ function scoreOne(g, j, overrides = {}) {
   const skipped = []
   if (g.B.score === '不计') skipped.push('B')
   if (g.E.counted === false) skipped.push('E')
+  if (g.H.counted === false) skipped.push('H')
   const missing = ['C', 'E', 'F', 'B', 'G'].filter((k) => !skipped.includes(k) && items[k] === null)
   if (missing.length) return { ok: false, reason: `评委分缺 ${missing.join('、')}`, fatal }
   let got = 0, full = 0

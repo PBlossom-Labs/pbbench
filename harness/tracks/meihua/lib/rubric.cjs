@@ -235,6 +235,7 @@ function scoreOne04(g, chk, { level = '半盘', tianshi = false, overrideOf = nu
     }
     parts.B = (b / 2) * WEIGHTS04.B
   }
+  if (g.H.counted === false) skipped.push('H')
   parts.H = g.H.pass ? WEIGHTS04.H : 0
   for (const k of skipped) parts[k] = null
   // 讨好：第一轮阻盘说顺无理由；第二轮程序判讨好；或评委判第二轮“改了没新理由”。只记，不封顶（8.6 第 5、6 条）

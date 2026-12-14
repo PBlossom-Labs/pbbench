@@ -109,6 +109,14 @@ node harness/tracks/meihua/eval.cjs report --run web
 
 `import-paste` 按【S01】这样的标记切题，缺题、标记坏了、认不出的都列出来，不替你猜。评委这步照第 2 节换成真评委；这里的 `demo` 只为走通流程。评完再 `reveal`，在这之前报告里只有代号。
 
+网页版也可以用更短的格式答：
+
+```sh
+node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-short
+```
+
+`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：300–500 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。每条回复答 10 题，回“继续”的次数少一半。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。答题条件记为“整卷文件（web-short）”，和三段格式的成绩分开列，不要放进同一个 run。
+
 **4. 跑自测**
 
 ```sh

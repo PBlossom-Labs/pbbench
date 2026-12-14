@@ -67,4 +67,19 @@ function buildMessages(skillPath, q, sol, level) {
   ]
 }
 
-module.exports = { judgeBoard, boardText, userMessage, buildMessages, LEVELS }
+// SKILL 第 5 节示例盘：起卦时刻、本卦、动爻。出题时任何一题的这三样都不得和示例相同（模型会照抄示例）
+function exampleBoard(skillText) {
+  const sec = String(skillText).split(/\n## 5\. /)[1]
+  if (!sec) return null
+  const when = /起卦：(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/.exec(sec), ben = /本卦：(\S+?)（[^）]*）\s+动爻：(\S+?)（/.exec(sec)
+  return when && ben ? { when: when[1], ben: ben[1], moving: ben[2] } : null
+}
+function checkNotExample(skillText, items) {
+  const ex = exampleBoard(skillText)
+  if (!ex) throw new Error('SKILL 第 5 节找不到示例盘（起卦、本卦、动爻）')
+  const same = items.filter(({ sol }) => sol.timestamp.slice(0, 16) === ex.when && sol.truth.pan.ben.name === ex.ben && sol.truth.pan.moving_line.label === ex.moving).map(({ id }) => id)
+  if (same.length) throw new Error(`这些题的盘和 SKILL 示例盘相同（${ex.ben} ${ex.moving} ${ex.when}），换题或换示例：${same.join(', ')}`)
+  return ex
+}
+
+module.exports = { exampleBoard, checkNotExample, judgeBoard, boardText, userMessage, buildMessages, LEVELS }

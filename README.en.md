@@ -97,6 +97,14 @@ node harness/tracks/meihua/eval.cjs report --run web
 
 `import-paste` splits the transcript on 【S01】-style markers and lists missing, duplicated or malformed items instead of guessing. Swap the demo judge for a real one as in the previous section. Reports show only code names until you `reveal`.
 
+For chat apps there is also a shorter answer format:
+
+```sh
+node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-short
+```
+
+`web-short` builds the paper from `tracks/meihua/SKILL-web.md`. Each answer has two parts only: a 300–500 character reading, and a one-line board declaration (`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`) instead of the card and the JSON block. The model answers 10 items per reply, so you type "继续" half as often. The declaration is still checked for misread boards; with no card, the card dimension (H) is not scored and the rest is rescaled. Results are tagged with the answer condition "整卷文件（web-short）" and listed apart from the three-part format, so keep the two in separate runs.
+
 **Self-test.** Mock data only, no network. Checks that need the PBlossom source are reported as skipped, not failed. Output goes to `runs/selftest/` and is cleared on each run.
 
 ```sh

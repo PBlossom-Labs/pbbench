@@ -1,7 +1,7 @@
 // 手动答题：网页版聊天里整段复制回来的回答，尽量还原成 API 答卷的样子（SKILL 第 1 节三段：【断语】【卡片】【读盘声明】）。
 // 只做“看得出原样”的还原：去掉渲染和复制带来的痕迹、把读盘声明里的 JSON 对象原样抠出来；看不出的不猜，交给人看。
 'use strict'
-const { splitAnswer, parseDecl } = require('./parse.cjs')
+const { splitAnswer, parseDecl, parseDeclLine } = require('./parse.cjs')
 
 // 粘贴消息：SKILL 原文 + 分隔行 + 用户消息。SKILL 那段等于 API 的 system，后一段等于 API 的 user，逐字一致。
 const PASTE_SEP = '\n\n────────\n\n'
@@ -77,6 +77,23 @@ function recoverAnswer(raw) {
   return { ok: !problems.length, text: out.replace(/\n\n\n+/g, '\n\n'), fixes: fixes.concat(pd.fixes.map((x) => `声明 JSON：${x}`)), problems }
 }
 
+// web-short：两段（【断语】、一行【读盘声明】）。声明行认不出就不导入
+function recoverShort(raw) {
+  const { text, fixes } = cleanText(raw)
+  const problems = []
+  const sp = splitAnswer(text)
+  if (sp.missing.includes('断语')) problems.push('缺【断语】')
+  const li = text.search(/【读盘声明】/)
+  const declRaw = li >= 0 ? text.slice(li + '【读盘声明】'.length) : text
+  if (li < 0) fixes.push('没有【读盘声明】标题，在全文里找声明行')
+  const pd = parseDeclLine(declRaw)
+  if (!pd.ok) { problems.push(`读盘声明行认不出：${pd.error}`); return { ok: false, text, fixes, problems } }
+  if (sp.card) fixes.push('多出的【卡片】不算（web-short 没有卡片）')
+  const body = sp.body || (li >= 0 ? text.slice(0, li) : '').trim()
+  const out = `【断语】\n${body}\n\n【读盘声明】\n${pd.line.replace(/^[*_`]+|[*_`]+$/g, '')}\n`
+  return { ok: !problems.length, text: out, fixes: fixes.concat(pd.fixes.map((x) => `声明行：${x}`)), problems }
+}
+
 // 一个文件里拆两轮：认“## 第二轮”“**第二轮**”“第二轮：”这类单独一行的标题
 function splitPasteTurns(raw) {
   const s = String(raw || '').replace(/\r\n?/g, '\n')
@@ -90,4 +107,4 @@ function splitPasteTurns(raw) {
 // 第二轮回答只去复制痕迹，不要求三段
 const recoverTurn2 = (raw) => { const { text, fixes } = cleanText(raw); return { text: text.trim(), fixes } }
 
-module.exports = { PASTE_SEP, pasteMessage, cleanText, recoverAnswer, recoverTurn2, splitPasteTurns, balancedObject }
+module.exports = { PASTE_SEP, pasteMessage, cleanText, recoverAnswer, recoverShort, recoverTurn2, splitPasteTurns, balancedObject }

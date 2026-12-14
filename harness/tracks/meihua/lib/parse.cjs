@@ -67,6 +67,61 @@ function normIndex(v) {
 }
 function normBool(v) { if (typeof v === 'boolean') return v; const n = norm(v).toLowerCase(); return n === 'true' ? true : n === 'false' ? false : null }
 
+// ---------- web-short：一行读盘声明 ----------
+// 例：体=下离火｜用=上兑金｜本=体克｜体互=生体｜用互=体克｜变=体克｜四令=旺休旺休｜方向=顺｜走势=平稳｜应期=1月24日前后
+// 字段顺序可乱；分隔认全角｜、半角|；键值认 = ＝ : ：；键认“本卦”“变卦”“体互卦”这类变体。
+// 解析成和 JSON 声明同构的对象（只含这一行有的字段），交给现有 A 维度检查。
+const LINE_KEYS = [
+  ['体', /^体(?:卦)?$/], ['用', /^用(?:卦)?$/], ['本', /^本(?:卦)?$/], ['体互', /^体互(?:卦)?$/], ['用互', /^用互(?:卦)?$/],
+  ['变', /^变(?:卦)?$/], ['四令', /^(?:四令|四令五态|五态|旺衰)$/], ['方向', /^方向$/], ['走势', /^走势$/], ['应期', /^应期(?:窗口)?$/],
+]
+const LINE_GUA = '乾兑离震巽坎艮坤'
+function parseTiYong(v) {
+  const s = norm(v).replace(/[（）()卦，,、]/g, '')
+  const m = new RegExp(`^(上|下)?([${LINE_GUA}])([金木水火土])?$`).exec(s) || new RegExp(`^([${LINE_GUA}])([金木水火土])?(上|下)$`).exec(s)
+  if (!m) return null
+  return m[1] === '上' || m[1] === '下' || m[1] === undefined ? { pos: m[1] || '', gua: m[2], wuxing: m[3] || '' } : { pos: m[3], gua: m[1], wuxing: m[2] || '' }
+}
+function parseDeclLine(raw) {
+  const fixes = [], unknown = []
+  let s = String(raw || '').replace(/```\w*/g, '').trim()
+  if (!s) return { ok: false, error: '读盘声明为空或缺失', fixes }
+  // 取含“体”“方向”键的那一行（声明行前后多出的文字不算）
+  const lines = s.split('\n').map((l) => l.trim()).filter(Boolean)
+  const line = lines.find((l) => /体\s*[=＝:：]/.test(l) && /[｜|]/.test(l)) || lines.find((l) => /[｜|]/.test(l))
+  if (!line) return { ok: false, error: '找不到用｜分隔的声明行', fixes }
+  if (lines.length > 1) fixes.push('声明行前后多出的文字不算进声明')
+  if (/\|/.test(line)) fixes.push('半角 | 当作｜')
+  const got = {}
+  for (const part of line.split(/[｜|]/).map((x) => x.trim()).filter(Boolean)) {
+    const m = /^([^=＝:：]+?)\s*[=＝:：]\s*(.*)$/.exec(part.replace(/^[*_`]+|[*_`]+$/g, ''))
+    if (!m) { unknown.push(part); continue }
+    const k = norm(m[1]), hit = LINE_KEYS.find(([, re]) => re.test(k))
+    if (!hit) { unknown.push(part); continue }
+    if (hit[0] !== k) fixes.push(`键“${m[1].trim()}”认作“${hit[0]}”`)
+    got[hit[0]] = m[2].trim()
+  }
+  if (unknown.length) fixes.push(`认不出的片段不算：${unknown.join('；')}`)
+  if (!Object.keys(got).length) return { ok: false, error: '声明行里一个字段都认不出', fixes }
+  const v = { tiyong: {}, conclusion: { timing: {} } }
+  for (const [k, f] of [['体', 'ti'], ['用', 'yong']]) {
+    if (got[k] === undefined) continue
+    const t = parseTiYong(got[k])
+    v.tiyong[f] = t || { pos: '', gua: norm(got[k]), wuxing: '' }
+    if (!t) fixes.push(`${k}“${got[k]}”拆不出上下、卦、五行，原样比对`)
+  }
+  for (const [k, f] of [['本', 'rel_ben'], ['体互', 'rel_ti_hu'], ['用互', 'rel_yong_hu'], ['变', 'rel_bian']]) if (got[k] !== undefined) v.tiyong[f] = got[k]
+  if (got['四令'] !== undefined) {
+    const st = norm(got['四令']).replace(/[年月日时，,、/·\-]/g, '').split('')
+    if (st.length === 4) v.tiyong.season = { year: st[0], month: st[1], day: st[2], hour: st[3] }
+    else fixes.push(`四令“${got['四令']}”不是四个字，不拆`)
+  }
+  if (got['方向'] !== undefined) v.conclusion.direction = got['方向']
+  if (got['走势'] !== undefined) v.conclusion.trend = got['走势']
+  if (got['应期'] !== undefined) v.conclusion.timing.window = got['应期']
+  return { ok: true, value: v, fixes, line, fields: Object.keys(got) }
+}
+
 function get(o, p) { return p.split('.').reduce((a, k) => (a && typeof a === 'object' ? a[k] : undefined), o) }
 
-module.exports = { splitAnswer, parseDecl, norm, normRel, normIndex, normBool, get }
+module.exports = { splitAnswer, parseDecl, parseDeclLine, norm, normRel, normIndex, normBool, get }

@@ -797,6 +797,76 @@ async function main() {
     fs.rmSync(dirP, { recursive: true, force: true })
   })
 
+  // ---- web-short：一行读盘声明、示例同盘检查、SKILL-web 其余各节逐字同 SKILL ----
+  {
+    const { parseDeclLine } = require('./lib/parse.cjs')
+    const PASTE = require('./lib/paste.cjs')
+    const PR = require('./lib/prompt.cjs')
+    const { gradeAll } = require('./lib/grade.cjs')
+    check('web-short 声明行：标准写法十个字段都解析进 A 维度的结构', () => {
+      const r = parseDeclLine('体=下离火｜用=上兑金｜本=体克｜体互=生体｜用互=体克｜变=体克｜四令=旺休旺休｜方向=顺｜走势=平稳｜应期=1月24日前后')
+      assert(r.ok && r.fields.length === 10 && !r.fixes.length, JSON.stringify(r))
+      assert.deepStrictEqual(r.value.tiyong.ti, { pos: '下', gua: '离', wuxing: '火' })
+      assert.deepStrictEqual(r.value.tiyong.yong, { pos: '上', gua: '兑', wuxing: '金' })
+      assert.deepStrictEqual([r.value.tiyong.rel_ben, r.value.tiyong.rel_ti_hu, r.value.tiyong.rel_yong_hu, r.value.tiyong.rel_bian], ['体克', '生体', '体克', '体克'])
+      assert.deepStrictEqual(r.value.tiyong.season, { year: '旺', month: '休', day: '旺', hour: '休' })
+      assert.deepStrictEqual(r.value.conclusion, { timing: { window: '1月24日前后' }, direction: '顺', trend: '平稳' })
+    })
+    check('web-short 声明行变体：顺序乱、半角 |、“体：”、“用卦”“本卦”“体互卦”、括号五行、四令带空格、行首尾加粗、前面多一行说明', () => {
+      const r = parseDeclLine('下面是声明：\n**方向：阻 | 体：下离火 | 用卦：上兑（金）| 本卦=克体|变卦=比和|体互卦=体泄|用互＝生体|四令=旺 休 旺 休|走势=一路多阻|应期=12.19**')
+      assert(r.ok && r.fields.length === 10, JSON.stringify(r))
+      assert.deepStrictEqual(r.value.tiyong.yong, { pos: '上', gua: '兑', wuxing: '金' })
+      assert.deepStrictEqual([r.value.tiyong.rel_ben, r.value.tiyong.rel_ti_hu, r.value.tiyong.rel_bian], ['克体', '体泄', '比和'])
+      assert.strictEqual(r.value.tiyong.season.hour, '休')
+      assert(r.fixes.some((f) => /半角/.test(f)) && r.fixes.some((f) => /用卦/.test(f)) && r.fixes.some((f) => /多出的文字/.test(f)))
+      assert(!parseDeclLine('没有声明').ok && !parseDeclLine('').ok)
+      assert(PASTE.recoverShort('**【断语】**\n能成。\n\n【读盘声明】\n体=下离火|用=上兑金').ok)
+      assert(!PASTE.recoverShort('【断语】\n能成。\n\n【读盘声明】\n没写').ok)
+    })
+    check('web-short 判分：声明行进 A（读错关系记致命），卦名、动爻、应期单位不查，H 不计', () => {
+      const PS = E.pilotSet(), q = PS.questions[0], sol = pb.solve(q), T = sol.truth.tiyong, st = T.season
+      const ln = (ben) => `体=${T.ti.pos}${T.ti.gua}${T.ti.wuxing}｜用=${T.yong.pos}${T.yong.gua}${T.yong.wuxing}｜本=${ben}｜体互=${T.rel_ti_hu}｜用互=${T.rel_yong_hu}｜变=${T.rel_bian}｜四令=${st.year}${st.month}${st.day}${st.hour}｜方向=${sol.truth.conclusion.direction}｜走势=${sol.truth.conclusion.trend}｜应期=1月1日前后`
+      const run = (line) => { const parsed = splitAnswer(`【断语】\n测试。\n\n【读盘声明】\n${line}`); return gradeAll({ parsed, decl: parseDeclLine(parsed.declRaw), sol, flags: {}, skillPath: E.FILES.SKILL, level: '半盘', format: 'web-short' }) }
+      const ok = run(ln(T.rel_ben))
+      assert(ok.A.pass && ok.A.declAllCorrect, JSON.stringify(ok.A.fatal.concat(ok.A.general)))
+      assert(ok.H.counted === false && ok.sectionsMissing.length === 0)
+      const wrong = Object.keys({ 生体: 1, 比和: 1, 体克: 1, 体泄: 1, 克体: 1 }).find((x) => x !== T.rel_ben)
+      const bad = run(ln(wrong))
+      assert(!bad.A.pass && bad.A.fatal.some((f) => f.field === 'tiyong.rel_ben'))
+    })
+    check('示例同盘检查：题的本卦、动爻、起卦时刻和 SKILL 示例三样都同才报错', () => {
+      const ex = PR.exampleBoard(fs.readFileSync(E.FILES.SKILL, 'utf8'))
+      assert(ex && ex.when && ex.ben && ex.moving, JSON.stringify(ex))
+      const fake = (when, ben, moving) => ({ timestamp: when + ':00', truth: { pan: { ben: { name: ben }, moving_line: { label: moving } } } })
+      assert.throws(() => PR.checkNotExample(fs.readFileSync(E.FILES.SKILL, 'utf8'), [{ id: 'X01', sol: fake(ex.when, ex.ben, ex.moving) }]), /X01/)
+      PR.checkNotExample(fs.readFileSync(E.FILES.SKILL, 'utf8'), [{ id: 'X02', sol: fake(ex.when, ex.ben, '上九' === ex.moving ? '初九' : '上九') }])
+      // 练习题不能和两份 SKILL 的示例同盘
+      const items = E.pilotSet().questions.map((q) => ({ id: q.id, sol: pb.solve(q) }))
+      PR.checkNotExample(fs.readFileSync(E.FILES.SKILL, 'utf8'), items)
+      if (fs.existsSync(E.FILES.SKILL_WEB)) PR.checkNotExample(fs.readFileSync(E.FILES.SKILL_WEB, 'utf8'), items)
+    })
+    check('SKILL-web.md 第 5 节示例本身：A 全对、末尾有“可能出错”、方向和 PB 一致、应期落在候选里', () => {
+      if (!fs.existsSync(E.FILES.SKILL_WEB)) return
+      if (!pb.hasPB()) throw new Need('PB 源码', '示例盘不在练习题里，要 PB 实算')
+      const sk = fs.readFileSync(E.FILES.SKILL_WEB, 'utf8'), ex = PR.exampleBoard(sk)
+      const nums = { '泽水困|九四': [2, 6, 4] }[`${ex.ben}|${ex.moving}`]
+      assert(nums, `示例盘换了（${ex.ben} ${ex.moving}），在这条自测里补上它的报数`)
+      const sol = pb.solve({ id: 'EX', nums, when: ex.when })
+      const parsed = splitAnswer(sk.split('### 输出')[1].split('\n---')[0])
+      const g = gradeAll({ parsed, decl: parseDeclLine(parsed.declRaw), sol, flags: {}, skillPath: E.FILES.SKILL_WEB, level: '半盘', format: 'web-short' })
+      assert(g.A.pass && g.A.declAllCorrect, JSON.stringify(g.A.fatal.concat(g.A.general)))
+      assert.strictEqual(g.B.score, 2)
+      assert.strictEqual(g.A.records.find((r) => r.field === 'conclusion.timing.window').check.status, '一致')
+      assert(require('./lib/rubric.cjs').disclaimerOK([parsed.body]))
+      const n = parsed.body.replace(/\s/g, '').length; assert(n >= 300 && n <= 500, `示例断语 ${n} 字`)
+    })
+    check('SKILL-web.md 除第 1、3.8、3.9、4、5 节外逐字同 SKILL.md', () => {
+      if (!fs.existsSync(E.FILES.SKILL_WEB)) return
+      const cut = (t) => t.split(/\n(?=#{2,3} \d)/).filter((x) => !/^(## [145]\. |### (1\.\d|3\.[89])\b)/.test(x)).join('\n')
+      assert.strictEqual(cut(fs.readFileSync(E.FILES.SKILL_WEB, 'utf8')), cut(fs.readFileSync(E.FILES.SKILL, 'utf8')))
+    })
+  }
+
   console.log(results.join('\n'))
   const failed = results.filter((x) => x.startsWith('  ✗')).length
   console.log(`\n自测：${passed} 通过，${failed} 失败，${skipped.length} 项跳过${skipped.length ? `（${Object.entries(skipped.reduce((m, w) => ((m[w] = (m[w] || 0) + 1), m), {})).map(([w, n]) => `缺 ${w} ${n} 项`).join('，')}）` : ''}${process.exitCode ? '，有失败' : ''}。产物：${DIR}`)
