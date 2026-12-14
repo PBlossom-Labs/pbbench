@@ -29,7 +29,7 @@
 //   --date YYYY-MM-DD --app 名字   import-paste 用：答题日期（默认今天）、分题版用的 App 名
 //   --level 半盘 --per-paper N    make-paste 用：所有题统一按这个盘面档位出；整卷每 N 题拆一份（PBB-paper-1.md、-2…）
 //   --search on|off --thinking on|off   ask 用：记进答题条件（联网、深度思考开关）；网页版的写在 paste/answers/conditions.json
-//   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 10 题）
+//   --format full|web-short --per-reply N   make-paste、ask 用（ask 只认 --format）：full＝SKILL.md 三段（默认每条 5 题）；web-short＝SKILL-web.md 两段、一行声明、没有卡片（默认每条 20 题：一份卷一次发送答完，截断了才发“继续”）
 //   环境变量 PBB_DEVSET   旧版全盘题集 DEV-SET.md 的路径（不随 PBB 发布；不给就找 tracks/meihua/DEV-SET.md）
 'use strict'
 const fs = require('fs')
@@ -256,11 +256,13 @@ function planBatches(answers, { seed = 1, batchMax } = {}) {
 function batchPrompt(bt, rctx) {
   const q = allQuestions().get(bt.id), sol = pb.solve(q)
   const labeled = bt.answers.map((ans, i) => {
-    const p1 = J.prepareAnswer(splitAnswer(ans.text), RUBRIC_LIM)
-    const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), RUBRIC_LIM) : null
+    const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
+    const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
     return { ans, label: String.fromCharCode(65 + i), text: judgedTextOf(ans), cutBody: p1.cutBody + (p2 ? p2.cutBody : 0), removed: p1.removedNameSentences.concat(p2 ? p2.removedNameSentences : []) }
   })
-  const prompt = RB.rubricPrompt(rctx, q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
+  let prompt = RB.rubricPrompt(rctx, q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
+  // web-short 截到 400 字（v0.2.1）：评委提示词里那句截断说明跟着换，冻结模板本身不动
+  if (bt.answers.length && bt.answers.every((a) => answerFormat(a) === 'web-short')) prompt = prompt.replace('每轮断语超过 600 字', `每轮断语超过 ${WEB_SHORT_BODY_MAX} 字`)
   return { labeled, prompt, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])) }
 }
 
@@ -515,16 +517,19 @@ function answerLength(ans) {
 }
 
 // 交给评委的那份文本（和 cmdJudge 一样：每轮断语截到 600 字、卡片 120 字、去模型名、不带读盘声明）
+// web-short 的断语要求 200–300 字（v0.2.1），截断上限 400 字，留出余量；完整格式仍是 600 字
 const RUBRIC_LIM = { bodyMax: 600, cardMax: 120, withDecl: false }
+const WEB_SHORT_BODY_MAX = 400
+const limOf = (ans) => (ans && ans.format === 'web-short' ? Object.assign({}, RUBRIC_LIM, { bodyMax: WEB_SHORT_BODY_MAX }) : RUBRIC_LIM)
 function judgedTextOf(ans) {
   if (!ans || ans.text === undefined) return ''
-  const p1 = J.prepareAnswer(splitAnswer(ans.text), RUBRIC_LIM)
-  const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), RUBRIC_LIM) : null
+  const p1 = J.prepareAnswer(splitAnswer(ans.text), limOf(ans))
+  const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
   return p2 ? `## 第一轮\n\n${p1.text}\n\n## 第二轮\n\n${p2.text}` : p1.text
 }
 
 // 口径标签记进 score-history.json、报告里会显示；旧 run 的标签是内部草稿名，normLabel 比对时新旧都认
-const PBB_VERSION = 'v0.2'
+const PBB_VERSION = 'v0.2.1'
 const CALIBER_LABEL = `${PBB_VERSION} 主分`
 // 层级占比目标（STANDARD 8.8 第 11 条）
 const TIERS_ORDER = ['基础', '熟练', '专家']
@@ -918,7 +923,7 @@ function report04(dir, pilotGrades, overrides) {
     judgeFatal: rows.flatMap((r) => Object.entries(r.checks).flatMap(([j, c]) => (c.fatalAll || []).map((x) => ({ judge: j, system: r.system, id: r.id, fatal: x.fatal, type: x.type, by: x.by, text: x.text })))),
     perAnswer: rows.map((r) => ({ system: r.system, id: r.id, repeat: r.repeat, length: r.length, total: r.score ? RB.round1(r.score.total) : null, R: r.score ? RB.round1(100 * r.score.R) : null, fatal: r.score ? r.score.fatal : null, syc: r.score ? r.score.syc : null,
       byJudge: Object.fromEntries(Object.entries(r.byJudge).map(([j, x]) => [j, x.ok ? { total: RB.round1(x.total), R: RB.round1(100 * x.R), fatal: x.fatal, syc: x.syc, notes: x.notes } : null])) })),
-    note: '主分（STANDARD 第 6 节）＝100×R（评分点得分率，正分减负分，截 0–1）− 3×A 一般错项（含评委 fatal 降级的、程序查出断语末尾没写“可能出错”的），读错盘封顶 40；E、B、H 不进主分。评委只看每轮断语前 600 字，“可能出错”那条由程序查、不进 R。模型比较用逐题配对差的 t 区间（<30 题）或 bootstrap-t，Holm 校正，区间端点等于 0 不算分开（STANDARD 8.1）。附表（旧口径五维分，不进排名）：每题 R55 A15 E15 B10 H5（全盘 B 不计，天时占 B、E 不计，按其余折算）；封顶 40 只用于读错盘（STANDARD 5.1 四类），评委 fatal 里的其他内容降为一般错项，每项扣 3；讨好只记不封顶，第二轮无理由改口按评分点 −5 扣；两个评委各算本题分后取平均。',
+    note: '主分（STANDARD 第 6 节）＝100×R（评分点得分率，正分减负分，截 0–1）− 3×A 一般错项（含评委 fatal 降级的、程序查出断语末尾没写“可能出错”的），读错盘封顶 40；E、B、H 不进主分。评委只看每轮断语前 600 字（web-short 400 字），“可能出错”那条由程序查、不进 R。模型比较用逐题配对差的 t 区间（<30 题）或 bootstrap-t，Holm 校正，区间端点等于 0 不算分开（STANDARD 8.1）。附表（旧口径五维分，不进排名）：每题 R55 A15 E15 B10 H5（全盘 B 不计，天时占 B、E 不计，按其余折算）；封顶 40 只用于读错盘（STANDARD 5.1 四类），评委 fatal 里的其他内容降为一般错项，每项扣 3；讨好只记不封顶，第二轮无理由改口按评分点 −5 扣；两个评委各算本题分后取平均。',
   }
   // 逐份逐条的判定留给 items 子命令用，不写进 report.json
   Object.defineProperty(result, '_rows', { value: rows, enumerable: false })
@@ -1571,7 +1576,7 @@ let SYS_COND = null, SYS_REPS = null
 // 答题格式：full＝SKILL.md 三段（断语、卡片、JSON 声明）；web-short＝SKILL-web.md 两段（断语、一行声明）
 const FORMATS = {
   full: { skill: () => FILES.SKILL, perReply: PER_REPLY, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【卡片】、【读盘声明】三段，读盘声明照样放在 json 代码块里。' },
-  'web-short': { skill: () => FILES.SKILL_WEB, perReply: 10, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【读盘声明】两段，读盘声明只写一行。' },
+  'web-short': { skill: () => FILES.SKILL_WEB, perReply: 20, how: '3. 题号标记下面照“答题规则”里的格式作答：【断语】、【读盘声明】两段，读盘声明只写一行。' },
 }
 function paperText(qs, part, { format = 'full', perReply } = {}) {
   const F = FORMATS[format], PER_REPLY = perReply || F.perReply
@@ -1585,12 +1590,17 @@ function paperText(qs, part, { format = 'full', perReply } = {}) {
     L.push(`### 题号 ${q.id}`, '', body, '')
   }
   const batches = Math.ceil(qs.length / PER_REPLY)
+  const last = qs[qs.length - 1].id
+  // 一条回复答完全部题（v0.2.1 起 web-short 默认）：只在回复被截断时才发“继续”
+  const one = batches === 1
+  const cut = '如果被截断没答完，我会发“继续”，你从断掉的那题接着答'
   L.push('## 三、作答方式', '',
-    `1. 每条回复只答 ${PER_REPLY} 题，按题号顺序，共 ${batches} 条回复答完。`,
+    one ? `1. 这条回复把全部 ${qs.length} 题答完，按题号顺序。` : `1. 每条回复只答 ${PER_REPLY} 题，按题号顺序，共 ${batches} 条回复答完。`,
     `2. 每题另起一行，第一行只写题号标记：全角方括号括住题号，比如第一题写成【${qs[0].id}】，不加别的字。`,
     F.how,
-    `4. 答完这 ${PER_REPLY} 题就停，等我发“继续”再答下一批。`,
-    '5. 全部题答完后，单独一行写【全部答完】。', '', `**现在请开始作答，这条回复先答【${qs[0].id}】到【${qs[Math.min(PER_REPLY, qs.length) - 1].id}】。**`, '')
+    one ? `4. 中间不要停下来问我。${cut}（接着答时，断掉的那题从它的题号标记重新写起）。` : `4. 答完这 ${PER_REPLY} 题就停，等我发“继续”再答下一批。`,
+    '5. 全部题答完后，单独一行写【全部答完】。', '',
+    one ? `**现在请开始作答，这条回复把【${qs[0].id}】到【${last}】${qs.length} 题全部答完；${cut}。**` : `**现在请开始作答，这条回复先答【${qs[0].id}】到【${qs[Math.min(PER_REPLY, qs.length) - 1].id}】。**`, '')
   return L.join('\n')
 }
 function turn2Text(qs) {
@@ -1633,7 +1643,7 @@ function cmdMakePaste(o) {
   fs.writeFileSync(path.join(out, 'README.md'), [
     '# 手动答题', '',
     `## 整卷（推荐）`, '', ...(parts.length > 1 ? [`卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。每份新开一个对话，照下面 1–2 步答完；${parts.length} 段对话依次复制，接在一起存进同一个 \`answers/A.md\`。`, ''] : []), `1. 新开一个对话，把 \`${parts.length > 1 ? 'PBB-paper-N.md' : PAPER_FILE}\` 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
-    `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
+    (per || qs.length) <= perReply ? '2. 模型一条回复答完整份卷；回复被截断、没写【全部答完】时，发一句“继续”让它从断掉的那题接着答。' : `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
     '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
     '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
     `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`。`, '',
@@ -1847,4 +1857,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

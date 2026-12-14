@@ -4,7 +4,7 @@
 
 [中文](README.md) · [Meihua track standard (zh)](tracks/meihua/STANDARD.md) · [Practice set (zh)](tracks/meihua/practice.md) · [Shared prompt (zh)](tracks/meihua/SKILL-web.md)
 
-> v0.2 is a public benchmark that scores AI models. Rankings use only the hidden exam set; the main board uses one short answer format for both web chat and API runs.
+> v0.2.1 is a public benchmark that scores AI models. Rankings use only the hidden exam set; the main board uses one short answer format for both web chat and API runs.
 
 Chinese name: AI 玄学跑分. Track documents are currently in Chinese.
 
@@ -111,7 +111,7 @@ For chat apps there is also a shorter answer format:
 node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-short
 ```
 
-`web-short` builds the paper from `tracks/meihua/SKILL-web.md`. Each answer has two parts only: a 300–500 character reading, and a one-line board declaration (`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`) instead of the card and the JSON block. The model answers 10 items per reply, so you type "继续" half as often. The declaration is still checked for misread boards; with no card, the card dimension (H) is not scored and the rest is rescaled. This is the format the main board uses. Record each code name's app and its search/thinking switches in `paste/answers/conditions.json` (e.g. `{"A": {"app": "Some app", "search": "off", "thinking": "on"}}`). Web answers and API answers (`ask --format web-short`) may share a run; the report gives each its own row with its answer conditions. The short and three-part formats may not share a run.
+`web-short` builds the paper from `tracks/meihua/SKILL-web.md`. Each answer has two parts only: a 200–300 character reading, and a one-line board declaration (`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`) instead of the card and the JSON block. The exam comes as three papers of 20 items, and the model answers a whole paper in one reply: one send per paper, plus a "继续" (continue) only if the reply gets cut off. The declaration is still checked for misread boards; with no card, the card dimension (H) is not scored and the rest is rescaled. This is the format the main board uses. Record each code name's app and its search/thinking switches in `paste/answers/conditions.json` (e.g. `{"A": {"app": "Some app", "search": "off", "thinking": "on"}}`). Web answers and API answers (`ask --format web-short`) may share a run; the report gives each its own row with its answer conditions. The short and three-part formats may not share a run.
 
 **Self-test.** Mock data only, no network. Checks that need the PBlossom source are reported as skipped, not failed. Output goes to `runs/selftest/` and is cleared on each run.
 

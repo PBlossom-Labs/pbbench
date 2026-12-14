@@ -4,7 +4,7 @@
 
 [English](README.en.md) · [梅花分项标准](tracks/meihua/STANDARD.md) · [练习题](tracks/meihua/practice.md) · [统一提示词](tracks/meihua/SKILL-web.md)
 
-> v0.2：公开评测，给各家 AI 打分。排名只看不公开的考试题；主榜统一用短格式，网页版和 API 同榜。
+> v0.2.1：公开评测，给各家 AI 打分。排名只看不公开的考试题；主榜统一用短格式，网页版和 API 同榜。
 
 ---
 
@@ -122,7 +122,7 @@ node harness/tracks/meihua/eval.cjs report --run web
 node harness/tracks/meihua/eval.cjs make-paste --run web-short --format web-short
 ```
 
-主榜用的就是这种短格式。`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：300–500 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。每条回复答 10 题，回“继续”的次数少一半。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。每个代号的 App 名和联网、深度思考开关写进 `paste/answers/conditions.json`（如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`）。短格式下网页版和 API（`ask --format web-short`）的答卷可以放进同一个 run，报告按“答题条件”分行；短格式和三段格式不能混在一个 run。
+主榜用的就是这种短格式。`web-short` 用 `tracks/meihua/SKILL-web.md` 出卷，每题只交两段：200–300 字的断语，加一行读盘声明（`体=下坎水｜用=上兑金｜…｜应期=1月18日前后`），不写卡片和 JSON。考试题出成三份卷，每份 20 题，一条回复全部答完：每份卷一次发送，回复被截断时才补一句“继续”。读盘声明照样查读错盘；没有卡片，卡片那一项（H）不计，按其余各项折算。每个代号的 App 名和联网、深度思考开关写进 `paste/answers/conditions.json`（如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`）。短格式下网页版和 API（`ask --format web-short`）的答卷可以放进同一个 run，报告按“答题条件”分行；短格式和三段格式不能混在一个 run。
 
 **4. 跑自测**
 

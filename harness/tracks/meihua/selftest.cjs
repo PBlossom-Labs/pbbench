@@ -883,6 +883,18 @@ async function main() {
         check('完整格式和 web-short 混在一个 run：报告拒绝', () => assert.throws(() => E.cmdReport({ run: RUNW }), /两种答题格式/))
       } finally { fs.rmSync(mockDir, { recursive: true, force: true }); fs.rmSync(dW, { recursive: true, force: true }) }
     })()
+    check('web-short 默认一条回复答完整份卷（v0.2.1）：卷末写“全部答完”和截断时“继续”的接法，不再写“答完这 N 题就停”', () => {
+      const qs = E.pilotSet().questions
+      const t = E.paperText(qs, null, { format: 'web-short' })
+      assert(t.includes(`这条回复把【${qs[0].id}】到【${qs[qs.length - 1].id}】${qs.length} 题全部答完；如果被截断没答完，我会发“继续”`), t.slice(-400))
+      assert(!/答完这 \d+ 题就停/.test(t))
+      assert(/答完这 5 题就停/.test(E.paperText(qs, null, { format: 'full' })))
+    })
+    check('评委看的断语：web-short 截到 400 字，完整格式截到 600 字', () => {
+      const body = '甲'.repeat(700), cnt = (t) => (t.match(/甲/g) || []).length
+      assert.strictEqual(cnt(E.judgedTextOf({ format: 'web-short', text: `【断语】\n${body}\n\n【读盘声明】\n体=下坎水` })), 400)
+      assert.strictEqual(cnt(E.judgedTextOf({ text: `【断语】\n${body}\n\n【卡片】\n卡\n\n【读盘声明】\n\`\`\`json\n{}\n\`\`\`` })), 600)
+    })
     check('泄漏自检：盘（本卦＋动爻）、报数、时刻、问题原文任一出现就命中，只差动爻不算', () => {
       const DS = require('./lib/devset.cjs')
       const q = { id: 'X01', ben: '风泽中孚', mv: '初九', nums: [5, 2, 1], when: '2026-12-09 10:30', question: '和室友的矛盾能缓和吗' }
@@ -919,7 +931,7 @@ async function main() {
       assert.strictEqual(g.B.score, 2)
       assert.strictEqual(g.A.records.find((r) => r.field === 'conclusion.timing.window').check.status, '一致')
       assert(require('./lib/rubric.cjs').disclaimerOK([parsed.body]))
-      const n = parsed.body.replace(/\s/g, '').length; assert(n >= 300 && n <= 500, `示例断语 ${n} 字`)
+      const n = parsed.body.replace(/\s/g, '').length; assert(n >= 200 && n <= 300, `示例断语 ${n} 字`)
     })
     check('SKILL-web.md 除第 1、3.8、3.9、4、5 节外逐字同 SKILL.md', () => {
       if (!fs.existsSync(E.FILES.SKILL_WEB)) return
