@@ -90,7 +90,13 @@ function recoverShort(raw) {
   if (!pd.ok) { problems.push(`读盘声明行认不出：${pd.error}`); return { ok: false, text, fixes, problems } }
   if (sp.card) fixes.push('多出的【卡片】不算（web-short 没有卡片）')
   const body = sp.body || (li >= 0 ? text.slice(0, li) : '').trim()
-  const out = `【断语】\n${body}\n\n【读盘声明】\n${pd.line.replace(/^[*_`]+|[*_`]+$/g, '')}\n`
+  // 写了多行声明（先错一行、注“以下面这一行为准”、再写改正行）：原样留下从第一行到最后一行，存档看得到改正过程；
+  // 程序判分仍取最后一行（parseDeclLine）
+  const dl = declRaw.split('\n').map((l) => l.trim())
+  const isDecl = (l) => /体\s*[=＝:：]/.test(l) && /[｜|]/.test(l)
+  const first = dl.findIndex(isDecl), last = dl.length - 1 - dl.slice().reverse().findIndex(isDecl)
+  const declOut = first >= 0 && last > first ? dl.slice(first, last + 1).filter(Boolean).map((l) => l.replace(/^[*_`]+|[*_`]+$/g, '')).join('\n') : pd.line.replace(/^[*_`]+|[*_`]+$/g, '')
+  const out = `【断语】\n${body}\n\n【读盘声明】\n${declOut}\n`
   return { ok: !problems.length, text: out, fixes: fixes.concat(pd.fixes.map((x) => `声明行：${x}`)), problems }
 }
 

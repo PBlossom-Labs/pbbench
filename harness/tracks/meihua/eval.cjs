@@ -1633,6 +1633,9 @@ const answerFormat = (a) => (a.format === 'web-short' ? 'web-short' : 'full')
 // 榜上的“答题条件”一列：渠道（API／网页版）、App、联网开关、深度思考开关、答题日期。网页版和 API 可以同榜，各占一行
 const ONOFF = (v, name) => { if (v === undefined || v === null || v === true) return null; const t = String(v).toLowerCase(); if (['on', '开', '1', 'true', 'yes'].includes(t)) return '开'; if (['off', '关', '0', 'false', 'no'].includes(t)) return '关'; throw new Error(`--${name} 只能是 on 或 off，收到 ${v}`) }
 function condInfo(o, extra = {}) { return Object.assign({ search: ONOFF(o.search, 'search'), thinking: ONOFF(o.thinking, 'thinking') }, extra) }
+// conditions.json 里的开关：on/off 照常认；写了别的说法（“默认”“medium”“自动（…）”）原样记下，报告里显示成“联网：…”
+const ONOFF_TEXT = (v, name) => { try { return ONOFF(v, name) } catch (e) { return `：${String(v).trim()}` } }
+function condInfoText(c, extra = {}) { return Object.assign({ search: ONOFF_TEXT(c.search, 'search'), thinking: ONOFF_TEXT(c.thinking, 'thinking') }, extra) }
 function condText(a) {
   const c = a.condition || {}
   const ch = /整卷文件|分题/.test(answerCondition(a)) ? `网页版${/分题/.test(answerCondition(a)) ? '分题' : '整卷'}` : answerCondition(a)
@@ -1769,6 +1772,9 @@ function cmdImportPaste(o) {
   const qs = allQuestions()
   if (man && man.level) for (const id of man.ids) if (qs.has(id)) qs.set(id, Object.assign({}, qs.get(id), { level: man.level }))  // make-paste --level 出的卷，按出卷时的档位记
   const ids = man ? man.ids : Array.from(qs.keys()).filter((k) => /^S\d\d$/.test(k))
+  // 卷子里的题号在现行题集里取不到（常见：考试卷没设 PBB_DEVSET），直接说清楚，不往下走到半截才崩
+  const lost = ids.filter((id) => !qs.has(id))
+  if (lost.length) throw new Error(`卷子的 ${lost.length} 个题号在题集里取不到（${lost.slice(0, 5).join('、')}${lost.length > 5 ? '…' : ''}）${lost.some((id) => /^[ABPQ]\d\d$/.test(id)) ? '：考试题要设 PBB_DEVSET 指向 DEV-SET.md' : ''}`)
   const date = o.date && o.date !== true ? String(o.date) : new Date().toISOString().slice(0, 10)
   const prompt = require('./lib/prompt.cjs')
   const old = listAnswers(dir)
@@ -1778,7 +1784,7 @@ function cmdImportPaste(o) {
   const condOf = (c) => (short ? `${c}（web-short）` : c)
   // 每个代号的答题条件写在 paste/answers/conditions.json：{"A": {"app": "某 App", "search": "off", "thinking": "on"}}；没写的记“未记”
   const condFile = readJson(path.join(base, 'conditions.json'), {})
-  const condFor = (code) => { const c = condFile[code] || {}; return condInfo(c, { app: c.app || (o.app && o.app !== true ? String(o.app) : null) }) }
+  const condFor = (code) => { const c = condFile[code] || {}; return condInfoText(c, { app: c.app || (o.app && o.app !== true ? String(o.app) : null) }) }
   const writeRec = (q, code, repeat, t1, t2, cond, src, extra = {}) => {
     const r1 = short ? PASTE.recoverShort(t1) : PASTE.recoverAnswer(t1)
     const probs = r1.problems.slice()

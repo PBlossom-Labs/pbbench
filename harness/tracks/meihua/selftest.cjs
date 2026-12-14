@@ -53,6 +53,11 @@ check('web-short 一题写了多行读盘声明（先错后注“以下面这一
   assert(r.fixes.some((f) => /取最后一行/.test(f)), r.fixes.join('；'))
   const one = P.parseDeclLine(good)
   assert(one.ok && !one.fixes.some((f) => /取最后一行/.test(f)))
+  // 导入（import-paste 的 recoverShort）原样留下几行声明和那句注，判分仍取最后一行
+  const PA = require('./lib/paste.cjs')
+  const rec = PA.recoverShort(`【断语】\n体泄，先难后易。\n\n【读盘声明】\n${bad}\n\n（注：以下面这一行为准）\n${good}`)
+  assert(rec.ok && rec.text.includes(bad) && rec.text.includes('以下面这一行为准') && rec.text.trim().endsWith(good), rec.text)
+  assert(P.parseDeclLine(P.splitAnswer(rec.text).declRaw).value.tiyong.rel_ben === '生体')
 })
 
 check('匿名：答卷里的模型名、厂商名交评委前替换成〔模型名已隐去〕，提示词复查扫得出漏网的', () => {
