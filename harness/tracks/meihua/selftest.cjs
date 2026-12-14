@@ -139,6 +139,13 @@ async function main() {
     const r = bodyChecks('变卦的水克土不对，这里是土克水。', solA02())
     assert(!r.fatal.some((x) => x.type === '生克说反' && x.rule === '五行生克表'), JSON.stringify(r.fatal))
   })
+  check('comparePairs 的 only：只比指定几对，差按前减后，Holm 只在这几对里校正', () => {
+    const ST = require('../../core/stats.cjs')
+    const perQ = { A: { q1: 80, q2: 70, q3: 90, q4: 60 }, B: { q1: 60, q2: 65, q3: 70, q4: 50 }, C: { q1: 10, q2: 20, q3: 30, q4: 40 } }
+    const r = ST.comparePairs(perQ, { only: [['B', 'A'], ['X', 'A']] })
+    assert.deepStrictEqual(Object.keys(r), ['B − A'])
+    assert(r['B − A'].diff < 0 && r['B − A'].pHolm === r['B − A'].p)
+  })
   check('正文规则：“火生木”判生克说反，“互卦见坎”标无中生有疑似', () => {
     const r = bodyChecks('离火生巽木，用生体。互卦见坎，有险。', solA02())
     assert(r.fatal.some((x) => x.type === '生克说反'))

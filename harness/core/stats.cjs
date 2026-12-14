@@ -115,11 +115,12 @@ function holm(tests, alpha = 0.05) {
 }
 
 // 一组模型两两比较：perQ＝{ 系统: { 题号: 本题分 } }
-function comparePairs(perQ, { alpha = 0.05, seed = 1 } = {}) {
+// only：只比这几对（[[a, b], …]，差按 a − b；Holm 只在这几对里校正）
+function comparePairs(perQ, { alpha = 0.05, seed = 1, only = null } = {}) {
   const systems = Object.keys(perQ).sort()
   const pairs = []
-  for (let i = 0; i < systems.length; i++) for (let k = i + 1; k < systems.length; k++) {
-    const [a, b] = [systems[i], systems[k]]
+  const todo = only ? only.filter(([a, b]) => perQ[a] && perQ[b]) : systems.flatMap((a, i) => systems.slice(i + 1).map((b) => [a, b]))
+  for (const [a, b] of todo) {
     const ids = Object.keys(perQ[a]).filter((id) => typeof perQ[b][id] === 'number').sort()
     const d = ids.map((id) => perQ[a][id] - perQ[b][id])
     const base = pairedInterval(d, { seed })
