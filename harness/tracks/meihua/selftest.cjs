@@ -552,17 +552,19 @@ async function main() {
       fs.mkdirSync(path.join(src, 'ans'), { recursive: true })
       const fxAns = path.join(__dirname, 'fixtures', 'pilot', 'v2-batch', 'ans')
       for (const f of fs.readdirSync(fxAns)) fs.copyFileSync(path.join(fxAns, f), path.join(src, 'ans', f))
-      const rd = E.cmdRender({ from: src })
+      const rd = E.cmdRender({ from: src, batchMax: 5 }) // 测多份同批的标签还原：显式放宽到每批 5 份
       const lj = JSON.parse(fs.readFileSync(path.join(src, 'prompts', 'labels.json'), 'utf8'))
-      check('render：按题分批、每批不超过 5 份；提示词里没有模型名、没有 labels；labels 另存且带提示词哈希', () => {
+      check('render：按题分批（默认每批 1 份；--batch-max 5 时每批不超过 5 份）；提示词里没有模型名、没有 labels；labels 另存且带提示词哈希', () => {
         assert(rd.batches.length === 2 && lj.every((x) => Object.keys(x.labels).length === 4 && x.prompt_sha256_12 && /8\.6|7\.2/.test(x.prompt_source)))
         for (const x of lj) {
           const t = fs.readFileSync(path.join(src, 'prompts', x.file), 'utf8')
           assert(!/alpha|beta|opus|sonnet|haiku|claude|#r\d/i.test(t), `${x.file} 里出现了模型名或 labels`)
           assert(Object.keys(x.labels).every((L) => t.includes(`<answer id="${L}">`)))
         }
-        const big = E.planBatches(Array.from({ length: 9 }, (_, i) => ({ id: 'S01', system: `m${i % 3}`, repeat: 1 + Math.floor(i / 3) })))
-        assert.deepStrictEqual(big.map((b) => b.answers.length), [5, 4], '9 份分成 5+4')
+        const nine = Array.from({ length: 9 }, (_, i) => ({ id: 'S01', system: `m${i % 3}`, repeat: 1 + Math.floor(i / 3) }))
+        assert.deepStrictEqual(E.planBatches(nine).map((b) => b.answers.length), Array(9).fill(1), '默认每批 1 份')
+        const big = E.planBatches(nine, { batchMax: 5 })
+        assert.deepStrictEqual(big.map((b) => b.answers.length), [5, 4], '--batch-max 5 时 9 份分成 5+4')
       })
       check('评委提示词不剩 {占位符}：10 道题（含两轮题 S04/S06/S10）逐题渲染，两轮题带第二轮规则', () => {
         const rctx = E.rubricContext()
@@ -577,7 +579,7 @@ async function main() {
       // judge 子命令发出去的提示词要和 render 的逐字相同
       const seen = []
       E.cmdImportFake({ from: src, run: 'selftest-render' })
-      await E.cmdJudge({ run: 'selftest-render', provider: 'mock', model: 'mock-r', judgeName: 'r', mock: (messages, meta) => {
+      await E.cmdJudge({ run: 'selftest-render', provider: 'mock', model: 'mock-r', judgeName: 'r', batchMax: 5, mock: (messages, meta) => {
         seen.push(messages[0].content)
         const q = PS.questions.find((x) => x.id === meta.id)
         return JSON.stringify({ answers: meta.labels.map((L) => ({ id: L, items: q.items.map((it) => ({ n: it.n, hit: false, quote: '' })), fatal_errors: [], against_source: [], note: '' })) })

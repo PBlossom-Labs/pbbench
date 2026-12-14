@@ -268,7 +268,8 @@ function rubricContext(skillFile = FILES.SKILL) {
 }
 const sha12s = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 12)
 // 每题一组：按 系统#重复号 排好，再用固定种子（种子|题号）打乱；每批不超过 batchMax 份，批数取最少、各批尽量均分
-const BATCH_MAX = 5
+// 默认每批 1 份、标 A（STANDARD 7.1，v0.2.1 起）：同批多份评委会互相比较，评分点是逐题绝对打分；--batch-max N 仍可放宽
+const BATCH_MAX = 1
 function planBatches(answers, { seed = 1, batchMax } = {}) {
   const max = +(batchMax || BATCH_MAX)
   const byQ = new Map()
@@ -1307,7 +1308,7 @@ function loadRawAnswers(from, prefix = '', o = {}) {
 }
 
 // ---------- render：给外部评委子代理出题（不调任何接口）----------
-// 读 <from>/ans/ 的答卷，按现行 PILOT-S 按题分批（默认每批最多 5 份、尽量均分，固定种子打乱，去模型名，每轮断语截到 600 字），
+// 读 <from>/ans/ 的答卷，按现行 PILOT-S 按题分批（默认每批 1 份、标 A，--batch-max N 可放宽到每批最多 N 份、尽量均分，固定种子打乱，去模型名，每轮断语截到 600 字），
 // 用 STANDARD 8.6 冻结提示词填好，写 <from>/prompts/Sxx-bN.txt；labels 另存 prompts/labels.json（评委看不到）。
 // 和 judge 子命令共用 planBatches / batchPrompt，发出去的提示词逐字一样。评委把原样输出写到 <from>/judge/{评委}/Sxx-bN.reply.json，再 import。
 function cmdRender(o) {

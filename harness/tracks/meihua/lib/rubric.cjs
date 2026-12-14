@@ -88,7 +88,7 @@ function itemsText(q) {
   return q.items.map((it) => `${it.n}. [${it.points > 0 ? '+' : ''}${it.points}｜${it.type || '—'}｜${it.tier || '负分'}] ${it.text}（依据：${it.basis || '—'}）`).join('\n')
 }
 
-// 8.8 第 4 条：一次一道题、3–6 份打乱的回答。answers＝[{ id, text }]；只给 answerText 时当一份（id A）
+// 8.8 第 4 条：一次一道题；默认一批 1 份（STANDARD 7.1，v0.2.1 起），放宽时多份打乱。answers＝[{ id, text }]；只给 answerText 时当一份（id A）
 function answersBlock(answers) { return answers.map((a) => `<answer id="${a.id}">\n${a.text}\n</answer>`).join('\n\n') }
 // 考试题“评委另知”给评委前去掉 PB 的分数（未舍入分、离线距离、封顶值）：评委只看公开盘面＋档次、方向、走势、贴线（STANDARD 7.2）
 function judgeNoteForJudge(t) {
