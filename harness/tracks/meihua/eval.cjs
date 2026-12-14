@@ -30,6 +30,8 @@
 //   --judge-name NAME     评委名（judge 用，结果存 judge/rubric/<评委名>/；不给就用 --model）
 //   --pb 路径             用 PB 源码实算盘（等于设 PBB_PB_REPO）；不给就读 practice-boards.json
 //   --date YYYY-MM-DD --app 名字   import-paste 用：答题日期（默认今天）、分题版用的 App 名
+//   --body-without-label          import-paste 用：网页短格式答卷整份没写【断语】标题时，把【读盘声明】前的正文当断语（记修补）；默认不导、交人看
+//   --codes B,E,E-r2              import-paste 用：只导这几份答卷（同一目录收卷日期不同时分批导，各批写各自的 --date）
 //   --paste-dir paste-lite        import-paste 用：卷子和答卷在 run 下哪个目录（默认 paste；没有 manifest.json 就用 paste/ 的）
 //   --passphrase-file <路径>      import-paste 用：答卷开头的口令行删掉再导入，每份卷记“读完”是／否（口令不打印、不进任何记录）
 //   --level 半盘 --per-paper N    make-paste 用：所有题统一按这个盘面档位出；整卷每 N 题拆一份（PBB-paper-1.md、-2…）
@@ -2566,7 +2568,7 @@ function cmdImportPaste(o) {
   // 卷面文件：先找本目录，没有再找 paste/
   const paperNames = man && man.paper ? [].concat(man.paper) : [PAPER_FILE]
   const papers = paperNames.map((n) => [path.join(pdir, n), path.join(dir, 'paste', n)].find((p) => fs.existsSync(p))).filter(Boolean).map((p) => ({ name: path.relative(dir, p), text: fs.readFileSync(p, 'utf8') }))
-  const answerFiles = fs.readdirSync(base).filter((x) => /\.md$/.test(x)).map((x) => ({ name: x, text: fs.readFileSync(path.join(base, x), 'utf8') }))
+  const answerFiles = fs.readdirSync(base).filter((x) => /\.md$/.test(x) && (!o.codes || o.codes === true || String(o.codes).split(',').map((y) => y.trim()).includes(x.replace(/\.md$/, '')))).map((x) => ({ name: x, text: fs.readFileSync(path.join(base, x), 'utf8') }))
   // 卷版本核对：对不上直接报错退出（v0.3 起）
   const ver = paperVersionCheck({ manifestVersion: man && man.version, papers: papers.filter((p) => path.dirname(p.name) === pasteName), answers: answerFiles, examFile: FILES.DEVSET, needExam: ids.some((id) => !/^S\d\d$/.test(id)) })
   preNotes.push(...ver.notes)
@@ -2587,7 +2589,7 @@ function cmdImportPaste(o) {
   const condFile = readJson(path.join(base, 'conditions.json'), {})
   const condFor = (code) => { const c = condFile[code] || {}; return condInfoText(c, { app: c.app || (o.app && o.app !== true ? String(o.app) : null) }) }
   const writeRec = (q, code, repeat, t1, t2, cond, src, extra = {}) => {
-    const r1 = short ? PASTE.recoverShort(t1) : PASTE.recoverAnswer(t1)
+    const r1 = short ? PASTE.recoverShort(t1, { bodyWithoutLabel: !!o.bodyWithoutLabel }) : PASTE.recoverAnswer(t1)
     const probs = r1.problems.slice()
     let r2 = null
     if (q.turn2) { if (t2 === undefined || !String(t2).trim()) probs.push('两轮题缺第二轮回答'); else r2 = PASTE.recoverTurn2(t2) }
@@ -2604,8 +2606,12 @@ function cmdImportPaste(o) {
     return rec
   }
   const conds = new Set()
+  // --codes B,E,E-r2：只导这几份（整卷按文件名去掉 .md 对，分题按目录名对）；同一目录里收卷日期不同的分批导，各批写各自的 --date
+  const onlyCodes = o.codes && o.codes !== true ? new Set(String(o.codes).split(',').map((x) => x.trim()).filter(Boolean)) : null
+  if (onlyCodes) for (const c of onlyCodes) if (!fs.existsSync(path.join(base, `${c}.md`)) && !fs.existsSync(path.join(base, c))) throw new Error(`--codes 里的 ${c} 在 ${pasteName}/answers 里没有`)
   for (const ent of fs.readdirSync(base).sort()) {
     if (ent === 'conditions.json') continue
+    if (onlyCodes && !onlyCodes.has(ent.replace(/\.md$/, ''))) continue
     const p = path.join(base, ent)
     if (fs.statSync(p).isFile()) {
       // 整卷：answers/A.md、A-r2.md

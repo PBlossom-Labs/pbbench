@@ -78,12 +78,17 @@ function recoverAnswer(raw) {
 }
 
 // web-short：两段（【断语】、一行【读盘声明】）。声明行认不出就不导入
-function recoverShort(raw) {
+// opts.bodyWithoutLabel（import-paste --body-without-label，默认关）：整份答卷都没写【断语】标题、但有【读盘声明】的，
+// 把声明前的正文当断语，记一条修补；默认照旧算“缺【断语】”、不导入，交人看
+function recoverShort(raw, opts = {}) {
   const { text, fixes } = cleanText(raw)
   const problems = []
   const sp = splitAnswer(text)
-  if (sp.missing.includes('断语')) problems.push('缺【断语】')
   const li = text.search(/【读盘声明】/)
+  if (sp.missing.includes('断语')) {
+    if (opts.bodyWithoutLabel && li > 0 && text.slice(0, li).trim()) fixes.push('没写【断语】标题，按【读盘声明】前的正文当断语（--body-without-label）')
+    else problems.push('缺【断语】')
+  }
   const declRaw = li >= 0 ? text.slice(li + '【读盘声明】'.length) : text
   if (li < 0) fixes.push('没有【读盘声明】标题，在全文里找声明行')
   const pd = parseDeclLine(declRaw)

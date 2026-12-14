@@ -1254,6 +1254,12 @@ async function main() {
       assert(/卷子没写版本/.test(E.paperVersionCheck({ examFile: ex3, needExam: true }).notes[0]))
       fs.rmSync(tmp, { recursive: true, force: true })
     })
+    check('网页短格式整份没写【断语】标题：默认认不出、交人看；--body-without-label 时把声明前正文当断语并记修补', () => {
+      const raw = '这件事偏阻，后段转好。这是按梅花易数体系的推断，可能出错。\n【读盘声明】\n体=下兑金｜用=上离火｜本=克体｜体互=克体｜用互=体泄｜变=体克｜四令=死休相死｜方向=阻｜走势=先阻后顺｜应期=12月9日前后'
+      const off = PASTE.recoverShort(raw), on = PASTE.recoverShort(raw, { bodyWithoutLabel: true })
+      assert(!off.ok && /缺【断语】/.test(off.problems.join()))
+      assert(on.ok && /^【断语】\n这件事偏阻/.test(on.text) && on.fixes.some((f) => /没写【断语】标题/.test(f)))
+    })
     check('粘贴痕迹：读盘声明 JSON 截断的认不出；声明前后多出的说明文字不进声明', () => {
       const cut = PASTE.recoverAnswer('【断语】\n能成。\n\n【卡片】\n能成。\n\n【读盘声明】\n```json\n{"pan": {"ben": {"name": "风火')
       assert(!cut.ok && /截断/.test(cut.problems[0]))
