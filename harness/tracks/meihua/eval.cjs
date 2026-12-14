@@ -708,7 +708,8 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
         }
         return pts ? RB.round1(chars / pts) : null
       })(),
-      lengthAdjusted: lenFit ? RB.round1(RB.summarize04(rs.map((r) => Object.assign({}, r, { score: r.score ? Object.assign({}, r.score, { total: lenFit.adjust(r) }) : null }))).total) : null,
+      // 系统还没评（summarize04 返回 null）时不算长度校正分
+      lengthAdjusted: lenFit ? ((x) => (x ? RB.round1(x.total) : null))(RB.summarize04(rs.map((r) => Object.assign({}, r, { score: r.score ? Object.assign({}, r.score, { total: lenFit.adjust(r) }) : null })))) : null,
     }
     bySystem[s] = Object.assign({ answers: rs.length, unjudged: rs.filter((r) => !r.score).length, perJudge, turn2, dirChange, programFatalOnly: prog ? { total: prog.total, ci95: prog.ci95, capped: prog.capped } : null, judgeFatalOnly }, extra, sm || {})
   }
