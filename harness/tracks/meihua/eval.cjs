@@ -25,6 +25,7 @@
 //                         demo：不联网的演示（模板答卷 + 固定规则的评委，分数没有意义）；mock：--mock 目录（<题号>.md）或 JSON 规则表；
 //                         openai：任意 OpenAI 兼容接口（/chat/completions）
 //   --base-url URL --model NAME --key-env 环境变量名（或 --key-file 文件）
+//   --allow-pb-drift      report 用：PB 源码和作答、评委时的 commit 不同也照出报告（默认报错停下）
 //   --allow-paid          真调接口要加 --allow-paid，并同时给 --budget-usd（花费封顶）、--price-in、--price-out（每百万 token 的美元价，用来估花费）
 //   --ids S01,S04  --repeats N  --temperature T  --concurrency N  --max-tokens N  --config 配置.json（perQuestion: {S01: {temperature, repeats}}）
 //   --judge-name NAME     评委名（judge 用，结果存 judge/rubric/<评委名>/；不给就用 --model）
@@ -617,6 +618,16 @@ function reportBody(o, dir, grades, cond) {
   }
   Object.values(pairSum).forEach((v) => { v.meanLenDiff = +(v.meanLenDiff / v.n).toFixed(1) })
   const lastFp = meta.events && meta.events.length ? meta.events[meta.events.length - 1].fingerprint : fingerprint()
+  // 报告会拿 PB 现算的盘表重核评委判定（生克说反、应期候选等）：PB 源码和作答、评委时不是同一版，结果会悄悄变（12-15 v0.3 重跑时“程序核对确认读错”4 条因 PB 改了应期算法而消失）
+  if (pb.hasPB() && lastFp && lastFp.pb && lastFp.pb.commit) {
+    const live = pb.version()
+    const drift = live.commit && live.commit !== lastFp.pb.commit
+    if (drift || live.pbCodeDirty) {
+      const msg = `PB 源码${drift ? `现在是 ${String(live.commit).slice(0, 12)}，这批作答和评委时是 ${String(lastFp.pb.commit).slice(0, 12)}` : ''}${drift && live.pbCodeDirty ? '，而且' : ''}${live.pbCodeDirty ? 'miniprogram/utils 或 data 有未提交改动' : ''}；盘表重核会用现在的代码。请把 PBB_PB_REPO 指向 ${String(lastFp.pb.commit).slice(0, 12)} 的工作树（git worktree add --detach <目录> ${String(lastFp.pb.commit).slice(0, 12)}）`
+      if (drift && !o.allowPbDrift) throw new Error(`${msg}；确要用现在的代码就加 --allow-pb-drift`)
+      console.error(`警告：${msg}`)
+    }
+  }
   const runs = (meta.events || []).filter((e) => e.cmd === 'ask' || e.cmd === 'judge').map((e) => ({ cmd: e.cmd, time: e.time, system: e.system, provider: e.provider, model: e.model || e.judge, temperature: e.temperature, budget: e.budget }))
   const report = { generated: new Date().toISOString(), run: o.run, fingerprint: lastFp, calls: runs, systems: sum, pairwise: pairSum, overrides, tied: S100.tiedGroups(Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v.score100]))), note: '百分制总分按 STANDARD 4.8；总分旁同时列各分项，致命和讨好不被平均掉' }
   const rubricGrades = grades.filter((g) => isRubricSet(g.set))
