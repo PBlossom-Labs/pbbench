@@ -17,6 +17,17 @@ const LEVEL_NOTE = {
   裸盘: '盘面档位：裸盘（只给起卦时刻、四柱、本卦和动爻；互卦、变卦、体用、各层关系、四令五态由你自己推）',
 }
 
+// 星期按公历日期算（用 UTC，不受本机时区影响）：'2031-03-04' → '周二'
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+function weekdayOf(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date))
+  if (!m) throw new Error(`算星期要 YYYY-MM-DD：${date}`)
+  return WEEK[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]
+}
+// 盘面起卦行里的时刻：新写法“2031-03-04（周二）05:06”，旧写法“2031-03-04 05:06”都认，返回“YYYY-MM-DD HH:MM”
+const WHEN_IN_BOARD = /起卦：(\d{4}-\d{2}-\d{2})(?:（周[日一二三四五六]）| )(\d{2}:\d{2})/
+function whenFromBoard(text) { const m = WHEN_IN_BOARD.exec(String(text)); return m ? `${m[1]} ${m[2]}` : null }
+
 function boardText(sol, level = '全盘') {
   if (!LEVELS.includes(level)) throw new Error(`不认识的盘面档位：${level}（只有 ${LEVELS.join('、')}）`)
   const t = sol.truth, e = sol.extra
@@ -26,7 +37,7 @@ function boardText(sol, level = '全盘') {
   const one = (c) => `${c.text}（${c.gzs.map((g) => `${g.gz}，${g.rel}`).join('；')}）`
   const cands = e.yingqi.cands.map(one).join('、')
   const L = {
-    when: `起卦：${when}（年${y} 月${mo} 日${d} 时${h}）`,
+    when: `起卦：${when.slice(0, 10)}（${weekdayOf(when)}）${when.slice(11)}（年${y} 月${mo} 日${d} 时${h}）`,
     ben: `本卦：${p.ben.name}（上${p.ben.upper} 下${p.ben.lower}）  动爻：${p.moving_line.label}（第 ${p.moving_line.index} 爻，${p.moving_line.yinyang}）  动爻断辞：${e.yaoWords || '爻辞无断辞'}`,
     hu: `互卦：${p.hu.name}（上互${p.hu.upper} 下互${p.hu.lower}）from_bian=${p.hu.from_bian}`,
     bian: `变卦：${p.bian.name}（上${p.bian.upper} 下${p.bian.lower}）`,
@@ -49,14 +60,21 @@ function boardText(sol, level = '全盘') {
 }
 
 // 应期一行（PLAN-v0.5 4.6，PB 73b1ec5 起）：“应期（日）：N 日内（到 X 月 X 日）；候选按 PB 排名：① …（干支，关系）② … ③ …”。
-// 期限超出 60 天窗口时写“期限在 60 天外，只按生克排”；PB 一段都没给（0 段）时写“期限内无合卦气之日”（和 PB、SKILL-web v0.5 一致）。候选按 PB 名次排（cands 已按 rank 排好）；旧盘（没有 limit）照旧格式
+// 期限超出 60 天窗口时写“期限在 60 天外，只按生克排”；PB 一段都没给（0 段）时照 PB 的 emptyText 按走向写缺的是哪类日子：
+// 吉“期限内无生体、比和之日”，凶“期限内无克体之日”，平“期限内无生体、比和、克体之日”（盘里只存走向 lane，按它取同一句）。候选按 PB 名次排（cands 已按 rank 排好）；旧盘（没有 limit）照旧格式
 const CIRCLED = ['①', '②', '③', '④', '⑤']
+const YQ_EMPTY = { 吉: '期限内无生体、比和之日', 凶: '期限内无克体之日', 平: '期限内无生体、比和、克体之日' }
+function emptyLine(yq) {
+  const t = yq.emptyText || YQ_EMPTY[yq.lane]
+  if (!t) throw new Error(`应期 0 段要知道走向（lane）：${yq.lane}`)
+  return t
+}
 function yingqiLine(yq, one) {
   const L = yq.limit
   const head = L.beyond ? `期限在 ${L.cap} 天外，只按生克排` : `${L.n} 日内（到 ${+L.until.slice(5, 7)} 月 ${+L.until.slice(8, 10)} 日）`
   const ranked = yq.cands.slice().sort((a, b) => a.rank - b.rank)
   const list = ranked.map((c, i) => `${CIRCLED[i] || `(${i + 1})`} ${one(c)}`).join(' ')
-  return `应期（日）：${head}；${list ? `候选按 PB 排名：${list}` : '期限内无合卦气之日'}`
+  return `应期（日）：${head}；${list ? `候选按 PB 排名：${list}` : emptyLine(yq)}`
 }
 
 // q.level 缺省为全盘（D3 开发集）；实战题按题集里标的档位出
@@ -83,8 +101,8 @@ function buildMessages(skillPath, q, sol, level) {
 function exampleBoard(skillText) {
   const sec = String(skillText).split(/\n## 5\. /)[1]
   if (!sec) return null
-  const when = /起卦：(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/.exec(sec), ben = /本卦：(\S+?)（[^）]*）\s+动爻：(\S+?)（/.exec(sec)
-  return when && ben ? { when: when[1], ben: ben[1], moving: ben[2] } : null
+  const when = whenFromBoard(sec), ben = /本卦：(\S+?)（[^）]*）\s+动爻：(\S+?)（/.exec(sec)
+  return when && ben ? { when, ben: ben[1], moving: ben[2] } : null
 }
 function checkNotExample(skillText, items) {
   const ex = exampleBoard(skillText)
@@ -94,4 +112,4 @@ function checkNotExample(skillText, items) {
   return ex
 }
 
-module.exports = { yingqiLine, exampleBoard, checkNotExample, judgeBoard, boardText, userMessage, buildMessages, LEVELS }
+module.exports = { weekdayOf, whenFromBoard, yingqiLine, exampleBoard, checkNotExample, judgeBoard, boardText, userMessage, buildMessages, LEVELS }

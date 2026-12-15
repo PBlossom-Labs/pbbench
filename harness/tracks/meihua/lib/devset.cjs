@@ -87,7 +87,7 @@ function leakNeedles(q) {
   const out = [
     ['盘', new RegExp(`${esc(q.ben)}[^\\n]{0,40}${esc(q.mv)}|${esc(q.mv)}[^\\n]{0,40}${esc(q.ben)}`)],
     ['报数', new RegExp(`\\[\\s*${u}\\s*,\\s*${l}\\s*,\\s*${m}\\s*\\]|(?<![\\d-])${u}-${l}-${m}(?![\\d-])|上 ?${u}、下 ?${l}、动 ?${m}`)],
-    ['时刻', new RegExp(esc(q.when).replace(' ', '[ T]'))],
+    ['时刻', new RegExp(esc(q.when).replace(' ', '(?:[ T]|（周[日一二三四五六]）)'))], // 盘面起卦行带星期：2031-03-04（周二）05:06
   ]
   const qt = String(q.question || '').replace(/[？?。！!，,\s]+$/, '')
   if (qt.length >= 6) out.push(['问', new RegExp(esc(qt))])

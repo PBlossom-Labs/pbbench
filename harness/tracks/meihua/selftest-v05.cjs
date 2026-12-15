@@ -32,9 +32,13 @@ check('应期一行：“N 日内（到 X 月 X 日）；候选按 PB 排名 ①
   const line = P.yingqiLine(fakeYq({ n: 12, until: '2031-03-13', beyond: false, cap: 60 }), one)
   assert.strictEqual(line, '应期（日）：12 日内（到 3 月 13 日）；候选按 PB 排名：① 3.8–3.9（丁卯，比和；戊辰，体克） ② 3.2（辛酉，克体） ③ 3.5（甲子，生体）')
 })
-check('应期一行：期限超出 60 天窗口写“期限在 60 天外，只按生克排”；0 段写“期限内无合卦气之日”', () => {
+check('应期一行：期限超出 60 天窗口写“期限在 60 天外，只按生克排”；0 段按走向写缺哪类日子（和 PB emptyText 一致）', () => {
   assert(/^应期（日）：期限在 60 天外，只按生克排；候选按 PB 排名：① 3\.8–3\.9/.test(P.yingqiLine(fakeYq({ n: 70, until: '2031-05-01', beyond: true, cap: 60 }), one)))
-  assert.strictEqual(P.yingqiLine({ limit: { n: 5, until: '2031-03-06', beyond: false, cap: 60 }, cands: [] }, one), '应期（日）：5 日内（到 3 月 6 日）；期限内无合卦气之日')
+  const empty = (lane) => P.yingqiLine({ limit: { n: 5, until: '2031-03-06', beyond: false, cap: 60 }, lane, cands: [] }, one)
+  assert.strictEqual(empty('吉'), '应期（日）：5 日内（到 3 月 6 日）；期限内无生体、比和之日')
+  assert.strictEqual(empty('凶'), '应期（日）：5 日内（到 3 月 6 日）；期限内无克体之日')
+  assert.strictEqual(empty('平'), '应期（日）：5 日内（到 3 月 6 日）；期限内无生体、比和、克体之日')
+  assert.throws(() => empty(''), /走向/)
 })
 check('应期一行：旧盘（没有 limit，PB 旧算法）照旧格式“应期候选（日）：…”，按原顺序', () => {
   const boards = require('./lib/pb.cjs').boards().boards
@@ -445,6 +449,36 @@ check('锚点：按模型分层抽 30 份、同种子同结果；重评一致率
   assert(!r.ok && r.agreement < 0.95 && /停止上榜/.test(r.action))
   const miss = JSON.parse(JSON.stringify(first)); delete miss[Object.keys(miss)[0]]
   assert(!V.anchorCheck(first, miss).ok)
+})
+
+check('盘面起卦行带星期：随机抽 500 个日期，按公历用 UTC 算星期，换时区也一样；新旧两种起卦行都读得出时刻', () => {
+  const P = require('./lib/prompt.cjs')
+  const known = { '2026-12-09': '周三', '2000-01-01': '周六', '2024-02-29': '周四', '1900-03-01': '周四' }
+  for (const [d, w] of Object.entries(known)) assert.strictEqual(P.weekdayOf(d), w, d)
+  let x = 20261215
+  const rnd = () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648
+  const W = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  // 独立算法（Zeller 同余式）对照，不用 Date
+  const zeller = (y, m, d) => { if (m < 3) { m += 12; y -= 1 } const k = y % 100, j = Math.floor(y / 100); const h = (d + Math.floor(13 * (m + 1) / 5) + k + Math.floor(k / 4) + Math.floor(j / 4) + 5 * j) % 7; return W[(h + 6) % 7] }
+  const tz = process.env.TZ
+  try {
+    for (const z of ['UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+      process.env.TZ = z
+      for (let i = 0; i < 125; i++) {
+        const y = 1901 + Math.floor(rnd() * 200), m = 1 + Math.floor(rnd() * 12), dim = new Date(Date.UTC(y, m, 0)).getUTCDate(), d = 1 + Math.floor(rnd() * dim)
+        const s = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+        assert.strictEqual(P.weekdayOf(s), zeller(y, m, d), `${s} @ ${z}`)
+      }
+    }
+  } finally { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz }
+  assert.strictEqual(P.whenFromBoard('起卦：2031-03-04（周二）05:06（年x 月y 日z 时w）'), '2031-03-04 05:06')
+  assert.strictEqual(P.whenFromBoard('起卦：2031-03-04 05:06（年x）'), '2031-03-04 05:06')
+  assert.strictEqual(P.whenFromBoard('起卦：2031-03-04（周X）05:06'), null)
+  assert.throws(() => P.weekdayOf('6/2/2027'), /YYYY-MM-DD/)
+  // leak-check 的“时刻”针也认带星期的写法
+  const D = require('./lib/devset.cjs')
+  const hit = (t) => D.leakScan([{ id: '9Z09', nums: [7, 8, 9], when: '2031-03-04 05:06', ben: '假卦乙', mv: '初九' }], [{ where: 'x', text: t }]).filter((h) => h.kind === '时刻').length
+  assert(hit('起卦：2031-03-04（周二）05:06（年') === 1 && hit('2031-03-04 05:06') === 1 && hit('2031-03-04T05:06') === 1 && hit('2031-03-04（周三）05:07') === 0)
 })
 
 // ── 作答隔离核对（3.2、附录 B：claude -p --tools "" stream-json）──

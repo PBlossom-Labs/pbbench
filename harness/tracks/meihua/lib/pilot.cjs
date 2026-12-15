@@ -80,9 +80,9 @@ function loadPilot(file, { idRe = 'S\\d\\d', set = 'pilot' } = {}) {
     const board = /\*\*盘面[^*]*\*\*：\s*\n+```\n([\s\S]*?)```/.exec(sec)
     if (!board) throw new Error(`${id} 找不到盘面代码块`)
     q.boardRaw = board[1].trim()
-    const when = /^起卦：(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/m.exec(q.boardRaw)
+    const when = /^起卦：/m.test(q.boardRaw) ? require('./prompt.cjs').whenFromBoard(q.boardRaw.slice(q.boardRaw.search(/^起卦：/m))) : null
     if (!when) throw new Error(`${id} 盘面里找不到起卦时刻`)
-    q.when = when[1]
+    q.when = when
     // 评分点表
     let n = 0
     for (const l of sec.split('\n')) {

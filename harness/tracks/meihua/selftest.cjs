@@ -382,7 +382,7 @@ async function main() {
     check('断点续跑：已有结果的题不重跑', () => assert.strictEqual(fs.statSync(f0).mtimeMs, t0))
     check('用户消息按 SKILL 第 5 节格式，写明应期单位“日”', () => {
       const rec = JSON.parse(fs.readFileSync(f0, 'utf8'))
-      assert(/^起卦：2026-12-09 10:30/.test(rec.userMessage) && rec.userMessage.includes('应期单位：日') && rec.userMessage.includes('问题：下个月的面试能过吗'))
+      assert(/^起卦：2026-12-09（周三）10:30（年/.test(rec.userMessage) && rec.userMessage.includes('应期单位：日') && rec.userMessage.includes('问题：下个月的面试能过吗'))
     })
 
     // ---- 4. grade ----
@@ -442,7 +442,7 @@ async function main() {
       assert(prep.cutBody > 0 && prep.text.includes('建议：这一步从盘上用互生体推出。'))
       assert.strictEqual(J.prepareAnswer({ body: '好'.repeat(450), card: '', declRaw: '' }).cutBody, 0)
     })
-    check('评委的盘带起卦时刻和四柱（盘面原文）', () => { assert(/起卦：2026-12-09 10:30/.test(J.boardJson(solA02()))) })
+    check('评委的盘带起卦时刻和四柱（盘面原文）', () => { assert(/起卦：2026-12-09（周三）10:30/.test(J.boardJson(solA02()))) })
 
     // ---- 6. report ----
     R = E.cmdReport({ run: RUN })
@@ -984,7 +984,9 @@ async function main() {
         const frozen = V05.rubricPbCommit(fs.readFileSync(E.FILES.EXAM_RUBRIC, 'utf8')) || process.env.PBB_EXAM_PB_COMMIT
         if (!frozen) throw new Need('考试题冻结时的 PB commit', '评分点文件头没写 PB commit：设 PBB_EXAM_PB_COMMIT（v0.3 卷出卷时是 fd7798e），盘面块按那个 commit 核')
         const at = PF.boardsAtCommit(process.env.PBB_PB_REPO, frozen, xs, '半盘')
-        for (const q of xs) assert.strictEqual(q.boardRaw.trim(), at.boards[q.id].trim(), `${q.id}（按 PB ${at.commit.slice(0, 12)} 核）`)
+        // v0.1 考试题评分点是冻结的旧格式（起卦行没有星期），比对时把程序盘面里的“（周X）”还原成空格
+        const noWeek = (t) => t.replace(/(起卦：\d{4}-\d{2}-\d{2})（周[日一二三四五六]）/, '$1 ')
+        for (const q of xs) assert.strictEqual(q.boardRaw.trim(), noWeek(at.boards[q.id]).trim(), `${q.id}（按 PB ${at.commit.slice(0, 12)} 核）`)
       })
       check('评委另知去掉 PB 分数（未舍入、离线距离、封顶值），留下档次、方向、走势、贴线和本题说明', () => {
         for (const q of Array.from(AQ.values()).filter((x) => x.set === 'exam')) { const t = RB.judgeNoteForJudge(q.judgeNote); assert(!/未舍入|\d\.\d{3}/.test(t) && /PB 档次/.test(t), `${q.id}：${t}`) }
