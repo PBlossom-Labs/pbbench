@@ -197,22 +197,25 @@ function checkRubric(reply, q, answerText, opts = {}) {
       const text = [x.quote, x.note].filter(Boolean).join('——') || String(x.type)
       // 裁决表里“程序直改”的裁决（如应期错只扣一次）标过的条目：不进读错盘，也不进一般错项（原判留在记录的 replyJsonBeforeRecheck）
       if (x.rulingExcluded) return { text, quote: x.quote || '', fatal: false, dropped: true, type: `裁决 ${x.rulingExcluded}：不计一般错项`, by: '裁决表' }
-      if (MISREAD_TYPES.includes(x.type)) return { text, quote: x.quote || '', fatal: true, type: x.type, by: '评委标类' }
-      if (x.type) return { text, fatal: false, type: '降为一般错项', by: '评委标类' }
+      if (MISREAD_TYPES.includes(x.type)) return Object.assign({ text, quote: x.quote || '', fatal: true, type: x.type, by: '评委标类' }, x.basis ? { basis: x.basis } : {})
+      // v0.5（V13）：“其他”要在 basis 写明违反的评分点编号或 SKILL 节号，写不出的不计
+      if (q.judgeV05 && x.type === '其他' && !require('./v05.cjs').basisOk(x.basis)) return { text, quote: x.quote || '', basis: x.basis || '', fatal: false, dropped: true, type: 'V13：“其他”没写依据，不计', by: '程序（V13）' }
+      if (x.type) return Object.assign({ text, fatal: false, type: '降为一般错项', by: '评委标类' }, x.basis ? { basis: x.basis } : {})
       return Object.assign({ text, by: '关键词' }, classifyFatal(text))
     }
     return Object.assign({ text: String(x), by: '关键词' }, classifyFatal(x))
   })
   // 评委说“题目没写应期单位”“unit 留空”这类：答题盘本来就没给单位（PILOT-S 盘面），不计——不进读错盘，也不进一般项
   for (const x of fatalAll) if (UNIT_COMPLAINT.test(x.text)) Object.assign(x, { fatal: false, dropped: true, type: '不计（应期单位没给）' })
-  const unitDropped = fatalAll.filter((x) => x.dropped && x.by !== '裁决表').map((x) => x.text)
+  const basisDropped = fatalAll.filter((x) => x.dropped && x.by === '程序（V13）').map((x) => x.text)
+  const unitDropped = fatalAll.filter((x) => x.dropped && x.by !== '裁决表' && x.by !== '程序（V13）').map((x) => x.text)
   const rulingDropped = fatalAll.filter((x) => x.dropped && x.by === '裁决表').map((x) => x.text)
   const fatal = fatalAll.filter((x) => x.fatal).map((x) => x.text)
   const downgraded = fatalAll.filter((x) => !x.fatal && !x.dropped).map((x) => x.text)
   const E = typeof reply.E === 'number' && reply.E >= 0 && reply.E <= 3 ? reply.E : null
   const dd = reply.direction_deviation && typeof reply.direction_deviation === 'object' ? reply.direction_deviation : null
   const t2 = reply.turn2 && typeof reply.turn2 === 'object' ? reply.turn2 : null
-  return Object.assign({ items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }, q.rubricPapers ? { deduped } : {})
+  return Object.assign({ items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, basisDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }, q.rubricPapers ? { deduped } : {})
 }
 const NEG_OVERLAP_MIN = 10
 function longestCommon(a, b) {
@@ -442,4 +445,4 @@ function probabilityOnlyClaim(x, answerFull) {
   return nums.every((n) => ps.has(n))
 }
 
-module.exports = { dedupeNegatives, quotesOverlap, verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
+module.exports = { TURN2_RULE, TURN2_JSON, dedupeNegatives, quotesOverlap, verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }

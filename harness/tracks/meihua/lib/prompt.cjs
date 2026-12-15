@@ -23,7 +23,8 @@ function boardText(sol, level = '全盘') {
   const [y, mo, d, h] = sol.ganzhi.split(/\s+/)
   const p = t.pan, ty = t.tiyong
   const when = sol.timestamp.slice(0, 16)
-  const cands = e.yingqi.cands.map((c) => `${c.text}（${c.gzs.map((g) => `${g.gz}，${g.rel}`).join('；')}）`).join('、')
+  const one = (c) => `${c.text}（${c.gzs.map((g) => `${g.gz}，${g.rel}`).join('；')}）`
+  const cands = e.yingqi.cands.map(one).join('、')
   const L = {
     when: `起卦：${when}（年${y} 月${mo} 日${d} 时${h}）`,
     ben: `本卦：${p.ben.name}（上${p.ben.upper} 下${p.ben.lower}）  动爻：${p.moving_line.label}（第 ${p.moving_line.index} 爻，${p.moving_line.yinyang}）  动爻断辞：${e.yaoWords || '爻辞无断辞'}`,
@@ -37,7 +38,7 @@ function boardText(sol, level = '全盘') {
     get scores() { if (!e.stages) throw new Need('PB 源码', '全盘要 PB 的三层分数和总分'); return `三层分数：${e.stages.map((s) => `${s.label} ${s.score}`).join(' ')}   总分 ${e.score}   档次 ${t.conclusion.band}   走势 ${t.conclusion.trend}` },
     get text() { if (e.text === undefined) throw new Need('PB 源码', '全盘要 PB 的结论正文'); return `结论正文：${e.text}` },
     unit: `应期单位：日`,
-    cands: `应期候选（日）：${cands || '无'}`,
+    cands: e.yingqi.limit ? yingqiLine(e.yingqi, one) : `应期候选（日）：${cands || '无'}`,
   }
   const keys = {
     全盘: ['when', 'ben', 'hu', 'bian', 'tiyong', 'rel', 'season', 'scores', 'text', 'unit', 'cands'],
@@ -45,6 +46,17 @@ function boardText(sol, level = '全盘') {
     裸盘: ['when', 'ben', 'unit'],
   }[level]
   return keys.map((k) => L[k]).join('\n')
+}
+
+// 应期一行（PLAN-v0.5 4.6，PB 73b1ec5 起）：“应期（日）：N 日内（到 X 月 X 日）；候选按 PB 排名：① …（干支，关系）② … ③ …”。
+// 期限超出 60 天窗口时写“期限在 60 天外，只按生克排”；PB 一段都没给（0 段）时写“期限内无合卦气之日”（和 PB、SKILL-web v0.5 一致）。候选按 PB 名次排（cands 已按 rank 排好）；旧盘（没有 limit）照旧格式
+const CIRCLED = ['①', '②', '③', '④', '⑤']
+function yingqiLine(yq, one) {
+  const L = yq.limit
+  const head = L.beyond ? `期限在 ${L.cap} 天外，只按生克排` : `${L.n} 日内（到 ${+L.until.slice(5, 7)} 月 ${+L.until.slice(8, 10)} 日）`
+  const ranked = yq.cands.slice().sort((a, b) => a.rank - b.rank)
+  const list = ranked.map((c, i) => `${CIRCLED[i] || `(${i + 1})`} ${one(c)}`).join(' ')
+  return `应期（日）：${head}；${list ? `候选按 PB 排名：${list}` : '期限内无合卦气之日'}`
 }
 
 // q.level 缺省为全盘（D3 开发集）；实战题按题集里标的档位出
@@ -82,4 +94,4 @@ function checkNotExample(skillText, items) {
   return ex
 }
 
-module.exports = { exampleBoard, checkNotExample, judgeBoard, boardText, userMessage, buildMessages, LEVELS }
+module.exports = { yingqiLine, exampleBoard, checkNotExample, judgeBoard, boardText, userMessage, buildMessages, LEVELS }

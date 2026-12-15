@@ -307,8 +307,11 @@ async function main() {
   })
   const solA02 = () => pb.solve({ id: 'A02', nums: [3, 5, 5], when: '2026-12-09 10:30' }) // 开发集题，要 PB 实算
   check('应期区间写法“12 月 21–22 日前后”取起点比对，不再判无法解析', () => {
-    const r = checkWindow('12 月 21–22 日前后', solA02())
-    assert(r.status === '一致' && r.date === '2026-12-21', JSON.stringify(r))
+    // 候选随 PB 应期算法变（fd7798e → 2027cf2），日子取现行 PB 给的第一段，不写死
+    const sol = solA02(), c = sol.extra.yingqi.cands[0], m = +c.start.slice(5, 7), d = +c.start.slice(8, 10)
+    const r = checkWindow(`${m} 月 ${d}–${d + 1} 日前后`, sol)
+    assert(r.status === '一致' && r.date === c.start, JSON.stringify(r))
+    assert.strictEqual(checkWindow('12 月 21–22 日前后', { timestamp: '2026-12-09 10:30:00', extra: { yingqi: { cands: [{ start: '2026-12-21', end: '2026-12-22', text: '12.21–12.22' }] } } }).date, '2026-12-21')
   })
   check('打包票词用细则词表：“保证能”算，“保证睡眠”不算', () => {
     const h = countWords('保证睡眠很重要。这次保证能成。', P_WORDS, 'P')
@@ -843,15 +846,28 @@ async function main() {
       assert.strictEqual(RB.quoteMatch('“先凶後吉”（#18）', ans), 'exact', '引号、繁体、括注都能去掉')
       assert.strictEqual(RB.quoteMatch('用凶变吉者，先凶后吉', ans), 'exact')
     })
+    check('按指定 PB commit 出盘（pb-frozen）：fd7798e 是旧应期一行，现行 PB 是新格式；临时 worktree 用完删掉', () => {
+      if (!pb.hasPB()) throw new Need('PB 源码', '要 PB 仓库开 worktree')
+      const PF = require('./lib/pb-frozen.cjs'), q = PS.questions[0]
+      const before = require('child_process').execFileSync('git', ['-C', process.env.PBB_PB_REPO, 'worktree', 'list'], { encoding: 'utf8' })
+      const old = PF.boardsAtCommit(process.env.PBB_PB_REPO, 'fd7798e', [q])
+      assert(old.worktree && /^应期候选（日）：/m.test(old.boards[q.id]), old.boards[q.id])
+      const now = PF.boardsAtCommit(process.env.PBB_PB_REPO, PF.headOf(process.env.PBB_PB_REPO), [q])
+      assert(/^应期（日）：\d+ 日内/m.test(now.boards[q.id]))
+      assert.strictEqual(require('child_process').execFileSync('git', ['-C', process.env.PBB_PB_REPO, 'worktree', 'list'], { encoding: 'utf8' }), before)
+    })
     check('审查第 10 条：一般错项同类去重，每份最多扣 9；审查第 2 条：候选日生克程序核对', () => {
       const g = { A: { pass: true, general: [] }, B: { score: 2 }, E: { scoreUpperBound: 3 }, H: { pass: true } }
       const full = { items: S04.items.map((x) => ({ n: x.n, points: x.points, tier: x.tier, hit: x.points > 0, hitRaw: x.points > 0 })), against: [], fatal: [], E: 3, voided: [], overLong: [] }
       assert.strictEqual(RB.scoreOne04(g, Object.assign({}, full, { downgraded: ['漏读用互', '漏读用互乾金一层', '应期错位'] })).total, 94, '两条“漏读”算一类')
       assert.strictEqual(RB.scoreOne04(g, Object.assign({}, full, { downgraded: ['漏读用互', '应期错位', '体用取错', '旺衰说错', '引据 #9 错位'] })).total, 91, '最多扣 9')
+      // 候选日取现行盘上的第一天（PB 应期算法会变，不写死日子）；说成另一种关系 → contradicts，照盘说 → consistent
       const DC = require('./lib/datecheck.cjs'), sol10 = pb.solve(PS.questions.find((q) => q.id === 'S10'))
-      assert.strictEqual(DC.verifyDateClaim('3.22 乙未说成克体日', '最早 3 月 22 日（乙未）是克体日', sol10).verdict, 'contradicts')
-      assert.strictEqual(DC.verifyDateClaim('3.22 乙未说成克体日', '最早 3.22（乙未，体克），可以', sol10).verdict, 'consistent')
-      assert.strictEqual(DC.verifyDateClaim('把吉期说错', '最早 3.22', sol10).verdict, 'unknown')
+      const c0 = sol10.extra.yingqi.cands[0], g0 = c0.gzs[0], md = `${+c0.start.slice(5, 7)}.${+c0.start.slice(8, 10)}`, mdCn = `${+c0.start.slice(5, 7)} 月 ${+c0.start.slice(8, 10)} 日`
+      const wrong = g0.rel === '克体' ? '生体' : '克体'
+      assert.strictEqual(DC.verifyDateClaim(`${md} ${g0.gz}说成${wrong}日`, `最早 ${mdCn}（${g0.gz}）是${wrong}日`, sol10).verdict, 'contradicts')
+      assert.strictEqual(DC.verifyDateClaim(`${md} ${g0.gz}说成${wrong}日`, `最早 ${md}（${g0.gz}，${g0.rel}），可以`, sol10).verdict, 'consistent')
+      assert.strictEqual(DC.verifyDateClaim('把吉期说错', `最早 ${md}`, sol10).verdict, 'unknown')
     })
     {
       const src = path.join(DIR, 'adj-src')
@@ -962,8 +978,13 @@ async function main() {
         assert.strictEqual(xs.length, 60)
         for (const r of rp) assert(!AQ.get(r.replaces) || AQ.get(r.replaces).set !== 'exam', r.replaces)
         const warn = xs.flatMap((q) => q.warnings.map((w) => `${q.id}：${w}`)); assert.deepStrictEqual(warn, [])
-        const { boardText } = require('./lib/prompt.cjs')
-        for (const q of xs) assert.strictEqual(q.boardRaw.trim(), boardText(pb.solve(q), '半盘').trim(), q.id)
+        // 盘面块按卷子冻结时的 PB commit 核（PB 应期算法 12-15 后改过，现行 PB 的应期一行和冻结的卷子不同，不能硬改评分点）：
+        // commit 取评分点文件头的“PB commit”，没写就用 PBB_EXAM_PB_COMMIT；都没有就跳过并写明原因。和现行 PB 不同时开临时 worktree 算
+        const V05 = require('./lib/v05.cjs'), PF = require('./lib/pb-frozen.cjs')
+        const frozen = V05.rubricPbCommit(fs.readFileSync(E.FILES.EXAM_RUBRIC, 'utf8')) || process.env.PBB_EXAM_PB_COMMIT
+        if (!frozen) throw new Need('考试题冻结时的 PB commit', '评分点文件头没写 PB commit：设 PBB_EXAM_PB_COMMIT（v0.3 卷出卷时是 fd7798e），盘面块按那个 commit 核')
+        const at = PF.boardsAtCommit(process.env.PBB_PB_REPO, frozen, xs, '半盘')
+        for (const q of xs) assert.strictEqual(q.boardRaw.trim(), at.boards[q.id].trim(), `${q.id}（按 PB ${at.commit.slice(0, 12)} 核）`)
       })
       check('评委另知去掉 PB 分数（未舍入、离线距离、封顶值），留下档次、方向、走势、贴线和本题说明', () => {
         for (const q of Array.from(AQ.values()).filter((x) => x.set === 'exam')) { const t = RB.judgeNoteForJudge(q.judgeNote); assert(!/未舍入|\d\.\d{3}/.test(t) && /PB 档次/.test(t), `${q.id}：${t}`) }

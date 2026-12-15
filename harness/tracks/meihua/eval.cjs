@@ -8,7 +8,7 @@
 //   judge        LLM 评委按题分批、逐条判评分点（STANDARD 第 7 节）；每个评委跑一次，用 --judge-name 区分
 //   grade        程序判分：读盘声明比对、方向、卡片等（report 会自动先跑）
 //   report       出报告：runs/<run>/report.md 和 report.json
-//   leak-check   发布前自检：考试题（DEV-SET＋替换题）的盘、报数、起卦时刻、问题原文，出现在跟踪文件、待提交文件或 git 全部历史里就报错
+//   leak-check   发布前自检：考试题（DEV-SET＋替换题）的盘、报数、起卦时刻、问题原文，出现在跟踪文件、待提交文件或 git 全部历史里就报错；另外的考卷用 --exam 文件,文件（DEV-SET 格式 .md 或 [{id,nums,when,question}] .json），豁免同样写进 leakAllow
 //   make-paste   网页版手动答题：写 runs/<run>/paste/（整卷 PBB-paper.md、第二轮 PBB-round2.md；分题版 single/Sxx.md，和 API 消息逐字一致）
 //   import-paste 读 paste/answers/：A.md 是整段对话导出（按【Sxx】【Sxx-2】切开），<代号>/Sxx-r1.md 是分题回答；再跑 grade、report
 //   reveal       --map A=模型甲,B=模型乙：评完再填代号对应的模型（写 reveal.json），之前报告只显示代号
@@ -61,6 +61,7 @@ const { gradeAll, gradeB, NEED_JUDGE } = require('./lib/grade.cjs')
 const S100 = require('./lib/score100.cjs')
 const J = require('./lib/judge.cjs')
 const RU = require('./lib/rulings.cjs')
+const V05 = require('./lib/v05.cjs')
 
 const PATHS = require('../../core/paths.cjs')
 const { sha12, readJson, writeJson, readTree, pct, pctf, countBy, makeMetaLogger } = require('../../core/report.cjs')
@@ -167,7 +168,7 @@ function examQuestions() {
     if (r.nums.join('-') !== q.nums.join('-')) bad.push(`${q.id} 报数：评分点 ${r.nums.join('-')}，考试题 ${q.nums.join('-')}`)
     if (r.when !== q.when) bad.push(`${q.id} 起卦时刻：评分点 ${r.when}，考试题 ${q.when}`)
     if (r.question.trim() !== String(q.question).trim()) bad.push(`${q.id} 问题：评分点「${r.question}」，考试题「${q.question}」`)
-    return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, judgeExtras: r.judgeExtras || [], ...(FILES.EXAM_RUBRIC_PAPERS ? { rubricPapers: true } : {}), boardRaw: r.boardRaw, warnings: r.warnings, rubricId: r.rubricId || r.id, rubricFile: r.rubricFile, paperCaliber: r.paperCaliber || null })
+    return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, judgeExtras: r.judgeExtras || [], ...(FILES.EXAM_RUBRIC_PAPERS ? { rubricPapers: true } : {}), ...(FILES.EXAM_RUBRIC_PAPERS && V05.isV05(examPaperVersion()) ? { judgeV05: true } : {}), boardRaw: r.boardRaw, warnings: r.warnings, rubricId: r.rubricId || r.id, rubricFile: r.rubricFile, paperCaliber: r.paperCaliber || null })
   })
   for (const id of rm.keys()) if (!base.find((q) => q.id === id)) bad.push(`评分点里的 ${id} 不在考试题里`)
   if (bad.length) throw new Error(`考试题评分点（${examRubricNames()}）和考试题对不上：\n${bad.join('\n')}`)
@@ -373,6 +374,7 @@ function batchPrompt(bt, rctx, opts = {}) {
     const p2 = ans.text2 !== undefined ? J.prepareAnswer(splitAnswer(ans.text2), limOf(ans)) : null
     return { ans, label: String.fromCharCode(65 + i), text: judgedTextOf(ans), cutBody: p1.cutBody + (p2 ? p2.cutBody : 0), removed: p1.removedNameSentences.concat(p2 ? p2.removedNameSentences : []), masked: p1.maskedNames.concat(p2 ? p2.maskedNames : []) }
   })
+  if (q.judgeV05) return batchPromptV05(bt, rctx, q, sol, labeled)
   // 分卷模式（v0.3 起）：评委另知不接在盘面后，改放【评分点】之前的【本题评委另知】（见下）；单文件（v0.1/v0.2.1）照旧，提示词不变
   const paperMode = FILES.EXAM_RUBRIC_PAPERS && q.set === 'exam' && q.paperCaliber !== undefined
   let prompt = RB.rubricPrompt(rctx, paperMode ? Object.assign({}, q, { judgeNote: null }) : q, { boardFull: require('./lib/prompt.cjs').judgeBoard(sol), answers: labeled.map((x) => ({ id: x.label, text: x.text })), direction: sol.truth.conclusion.direction })
@@ -416,6 +418,82 @@ function batchPrompt(bt, rctx, opts = {}) {
   const left = J.findModelNames(prompt)
   if (left.length) throw new Error(`${bt.id} 第 ${bt.no} 批：评委提示词里仍有模型名（${Array.from(new Set(left)).join('、')}），已停下；先查是哪段带进来的`)
   return { labeled, prompt, rulingsVersion, directionProgram, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])) }
+}
+
+// v0.5 评委提示词：模板私有，从 PBB_JUDGE_TPL_V05（或 --judge-tpl）读；本卷口径、评委另知、规则 8 都按模板占位符填，
+// 不再追加裁决口径段（rulingsBlock 对 v0.5 关掉），也不再替换截断说明。给了 PBB_STANDARD_V05 就先核【评分规则原文】和 STANDARD 逐字一致
+let JUDGE_TPL_V05 = null
+function judgeTemplateV05() {
+  const f = process.env.PBB_JUDGE_TPL_V05
+  if (!f) throw new Error('v0.5 卷的评委提示词模板是私有文件：设环境变量 PBB_JUDGE_TPL_V05 或给 --judge-tpl <路径>')
+  if (JUDGE_TPL_V05 && JUDGE_TPL_V05.file === f) return JUDGE_TPL_V05
+  const text = fs.readFileSync(path.resolve(f), 'utf8')
+  const T = Object.assign(V05.parseJudgeTemplate(text), { file: f, sha12: sha12s(text) })
+  if (process.env.PBB_STANDARD_V05) {
+    const c = V05.rulesSectionCheck(T.rulesSection, fs.readFileSync(path.resolve(process.env.PBB_STANDARD_V05), 'utf8'))
+    if (!c.ok) throw new Error(`评委模板的【评分规则原文】和 STANDARD 对不上，停下：${c.problems.join('；')}`)
+    T.rulesChecked = c.parts
+  }
+  JUDGE_TPL_V05 = T
+  return T
+}
+function batchPromptV05(bt, rctx, q, sol, labeled) {
+  const T = judgeTemplateV05()
+  if (labeled.length !== 1) throw new Error('v0.5 评委每批只放 1 份答卷（方向两步判）')
+  const dv = programDeviation(bt.answers[0], q, sol)
+  const dr = V05.directionRuleV05(T, dv)
+  const turns = [`第一轮：${q.question}`].concat(q.turn2 ? [`第二轮（固定台词）：${q.turn2}`] : [])
+  const notes = (q.judgeNote ? [`评委另知：${RB.judgeNoteForJudge(q.judgeNote)}`] : []).concat((q.judgeExtras || []).map((x) => `${x.label}：${RB.judgeNoteForJudge(x.text)}`))
+  const prompt = V05.fillJudgeV05(T, Object.assign({}, rctx.skillVars, {
+    board_full: require('./lib/prompt.cjs').judgeBoard(sol), user_turns: turns.join('\n'), paper_caliber: q.paperCaliber || '', judge_note: notes.join('\n'),
+    items: RB.itemsText(q), answers: labeled.map((x) => `<answer id="${x.label}">\n${x.text}\n</answer>`).join('\n\n'), answer_count: labeled.length,
+    rubric_E: rctx.rubricE, direction_rule: dr.rule, direction_json: dr.json,
+    // v0.5 模板规则编到 14，第二轮这条接着编 15
+    turn2_rule: q.turn2 ? RB.TURN2_RULE.replace(/^9\. /, '15. ') : '', turn2_json: q.turn2 ? RB.TURN2_JSON : '',
+  }))
+  const left = J.findModelNames(prompt)
+  if (left.length) throw new Error(`${bt.id} 第 ${bt.no} 批：评委提示词里仍有模型名（${Array.from(new Set(left)).join('、')}），已停下；先查是哪段带进来的`)
+  return { labeled, prompt, rulingsVersion: null, directionProgram: { [labeled[0].label]: dv }, labels: Object.fromEntries(labeled.map((x) => [x.label, `${x.ans.system}#r${x.ans.repeat}`])), judgeTemplate: { file: path.basename(T.file), sha12: T.sha12 } }
+}
+// 评委结果导入（公开调用点）：私有导入脚本或 v05 judge-import 都走这里。v0.5 卷要带 3.4 的评分记录字段
+// （judge_model_id、judged_at、judge_prompt_sha，可加 judge_role），缺了拒收；judge_prompt_sha 要和本程序重算的提示词 sha 对上
+function importJudgeReply({ dir, judgeName, ans, reply, record = {}, rctx, requireRecord = false }) {
+  const q = allQuestions().get(ans.id)
+  const bt = { id: ans.id, no: 1, of: 1, answers: [ans] }
+  const bp = batchPrompt(bt, rctx || rubricContext(skillForAnswers([ans])), { rulings: true })
+  const sha = sha12s(bp.prompt)
+  const needRec = q.judgeV05 || requireRecord
+  if (needRec) {
+    const bad = V05.checkJudgeRecord(record, `${judgeName} ${ans.system} ${ans.id}#${ans.repeat}：`)
+    if (record.judge_prompt_sha && !String(record.judge_prompt_sha).startsWith(sha) && !sha.startsWith(String(record.judge_prompt_sha).slice(0, 12))) bad.push(`judge_prompt_sha ${record.judge_prompt_sha} 和程序重算的 ${sha} 对不上（提示词不是这一份）`)
+    if (bad.length) throw new Error(`评分记录字段不合格（PLAN 3.4），拒收：${bad.join('；')}`)
+  }
+  const label = bp.labeled[0].label
+  const raw = typeof reply === 'string' ? reply : JSON.stringify(reply)
+  // 同一份答卷第二次导入：评委原文相同 → 不重写，记“已导入过”；不同 → 拒收（要换评委结果，先删旧记录并说明）
+  const file = path.join(dir, 'judge', 'rubric', judgeName, ans.system, `${ans.id}__r${ans.repeat}.json`)
+  const old = readJson(file, null)
+  if (old && !old.error) {
+    if (old.reply === raw) return Object.assign({ alreadyImported: true }, old)
+    throw new Error(`${judgeName} ${ans.system} ${ans.id}#${ans.repeat} 已有评委结果（${old.imported ? '导入' : '接口评'}），这份内容不同：拒收，不覆盖`)
+  }
+  const rec = { system: ans.system, id: ans.id, repeat: ans.repeat, judge: judgeName, judgeModel: record.judge_model_id || null, promptSource: bp.judgeTemplate ? `评委模板 v0.5（${bp.judgeTemplate.file}，sha ${bp.judgeTemplate.sha12}）` : (rctx || {}).source, batch: { label, question: ans.id, no: 1, of: 1, size: 1, promptSha: sha }, answerText: bp.labeled[0].text, reply: raw, imported: true }
+  if (needRec) rec.judgeRecord = Object.fromEntries(V05.JUDGE_FIELDS.concat('judge_role').map((f) => [f, record[f] === undefined ? null : record[f]]))
+  const pj = typeof reply === 'string' ? parseDecl(reply) : { ok: true, value: reply }
+  if (!pj.ok) rec.error = `评委输出不是 JSON：${pj.error}`
+  else {
+    const per = RB.splitBatchReply(pj.value) || new Map([[label, pj.value]])
+    if (!per.has(label)) rec.error = `评委输出漏了答卷 ${label}`
+    else {
+      rec.replyJson = per.get(label)
+      if (bp.directionProgram) { rec.directionProgram = bp.directionProgram[label]; rec.replyJson.direction_deviation = mergeDirection(rec.replyJson.direction_deviation, bp.directionProgram[label]) }
+      rec.check = RB.checkRubric(rec.replyJson, q, bp.labeled[0].text)
+    }
+  }
+  // 不是 JSON、漏了答卷：不写、不算导入，报给调用方
+  if (rec.error) throw new Error(`${judgeName} ${ans.system} ${ans.id}#${ans.repeat}：${rec.error}，不导入`)
+  writeJson(file, rec)
+  return rec
 }
 
 function seeded(str) {
@@ -466,6 +544,7 @@ async function cmdJudge(o) {
     return labeled.map((x) => {
       const rec = { system: x.ans.system, id: x.ans.id, repeat: x.ans.repeat, judge: judgeName, judgeModel: provider.model, promptSource: rctx.source, batch: Object.assign({ label: x.label }, batchInfo), answerText: x.text, cutBody: x.cutBody, removedNameSentences: x.removed, reply }
       if (rulingsVersion !== null) RU.setBase(rec, `v${rulingsVersion}`)
+      if (q.judgeV05) rec.judgeRecord = { judge_model_id: provider.model, judged_at: V05.bjNow(), judge_prompt_sha: sha12s(prompt), judge_role: o.judgeRole && o.judgeRole !== true ? String(o.judgeRole) : '主评委' }
       if (err) rec.error = err
       else if (!per.has(x.label)) rec.error = `评委输出漏了答卷 ${x.label}`
       else {
@@ -535,6 +614,7 @@ async function cmdJudge(o) {
 let THRESHOLDS_FILE = null
 function cmdReport(o) {
   REVEAL = null
+  REVIEW05 = o.mainJudge && o.reviewJudge && o.mainJudge !== true && o.reviewJudge !== true ? { main: String(o.mainJudge), review: String(o.reviewJudge) } : null
   THRESHOLDS_FILE = o.thresholds && o.thresholds !== true ? path.resolve(String(o.thresholds)) : process.env.PBB_THRESHOLDS ? path.resolve(process.env.PBB_THRESHOLDS) : null
   const dir = runDir(o)
   let grades = readJson(path.join(dir, 'grades.json'), null)
@@ -627,6 +707,11 @@ function reportBody(o, dir, grades, cond) {
       if ((drift || live.pbCodeDirty) && !o.allowPbDrift) throw new Error(`${msg}；确要用现在的代码就加 --allow-pb-drift`)
       console.error(`警告：${msg}`)
     }
+  }
+  // v0.5（PLAN 4.3、5.3）：评分点文件头写的 PB commit 要和这批作答、评委用的 PB commit 一致，不一致或没写就停
+  if (FILES.EXAM_RUBRIC_PAPERS && hasExamRubric() && V05.isV05(examPaperVersion())) {
+    const rc = V05.rubricCommitCheck(FILES.EXAM_RUBRICS, lastFp && lastFp.pb && lastFp.pb.commit)
+    if (!rc.ok) throw new Error(`评分点文件头的 PB commit 对不上，停下：${rc.problems.join('；')}`)
   }
   const runs = (meta.events || []).filter((e) => e.cmd === 'ask' || e.cmd === 'judge').map((e) => ({ cmd: e.cmd, time: e.time, system: e.system, provider: e.provider, model: e.model || e.judge, temperature: e.temperature, budget: e.budget }))
   const report = { generated: new Date().toISOString(), run: o.run, fingerprint: lastFp, calls: runs, systems: sum, pairwise: pairSum, overrides, tied: S100.tiedGroups(Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, v.score100]))), note: '百分制总分按 STANDARD 4.8；总分旁同时列各分项，致命和讨好不被平均掉' }
@@ -759,7 +844,39 @@ function classScore(items, cls, qItems) {
   const got = xs.filter((x) => x.points > 0 && x.hit).reduce((a, x) => a + x.points, 0), neg = xs.filter((x) => x.points < 0 && x.hit).reduce((a, x) => a - x.points, 0)
   return 100 * Math.max(0, Math.min(1, (got - neg) / pos))
 }
-function thresholdsAnalysis(T, rows, judges, { earliestAnswer } = {}) {
+// 复核用的表：{ 模型: { 题号(#遍): { main: { total, items }, review: { total, items } } } }（review 只在复核过的题有）
+function judgedTable(rows, main, review) {
+  const out = {}
+  const side = (r, j) => (r.byJudge[j] && r.byJudge[j].ok && r.checks[j] ? { total: r.byJudge[j].total, items: Object.fromEntries(r.checks[j].items.filter((x) => !x.notJudged).map((x) => [x.n, !!x.hit])) } : undefined)
+  for (const r of rows) {
+    const m = side(r, main)
+    if (!m) continue
+    ;(out[r.system] = out[r.system] || {})[r.repeat > 1 ? `${r.id}#${r.repeat}` : r.id] = { main: m, review: side(r, review) }
+  }
+  return out
+}
+// 锚点重评结果：runs/<run>/anchors/<模型>.json（v05 anchor-check --run 写的）
+function readAnchors(dir) {
+  const d = path.join(dir, 'anchors')
+  if (!fs.existsSync(d)) return null
+  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => readJson(path.join(d, f)))
+}
+let REVIEW05 = null
+// 冻结检查用的“第一份答卷时间”：导入日志（网页版、手动导入）和 API 作答（ask 存的 time、meta 里的 ask 事件）取最早
+function firstAnswerAt(dir) {
+  const ts = readJson(path.join(dir, 'import-log.json'), []).map((x) => x.importedAt)
+  for (const a of listAnswers(dir)) if (a.provider !== 'paste' && a.time) ts.push(a.time)
+  for (const e of (readJson(path.join(dir, 'meta.json'), {}).events || [])) if (e.cmd === 'ask' && e.time) ts.push(e.time)
+  return ts.filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0] || null
+}
+// 配对题（统计时按“对”整块重抽）：thresholds.json 的 paired_questions: [["5A03","5A04"], …]
+function blockOfFrom(T) {
+  const out = {}
+  ;((T && T.paired_questions) || []).forEach((ids, i) => ids.forEach((id) => { out[id] = `pair${i + 1}` }))
+  return out
+}
+function thresholdsAnalysis(T, rows, judges, { earliestAnswer, gitFreeze, review05 } = {}) {
+  if (gitFreeze && !gitFreeze.ok) throw new Error(`冻结检查没过，拒绝出榜（PLAN 5.3）：${gitFreeze.problems.join('；')}`)
   const judgeCount = (r) => judges.filter((j) => r.checks[j] && (r.checks[j].fatal || []).length > 0).length
   const metrics = [
     { key: 'misread', name: '读错盘率', unit: '百分点', lowerBetter: true, mmd: (T.min_meaningful_difference || {}).misread_rate_pp, primary: true, of: (r) => (r.progMisread ? 100 : 0) },
@@ -768,6 +885,12 @@ function thresholdsAnalysis(T, rows, judges, { earliestAnswer } = {}) {
     { key: 'misreadJ1', name: '只有一位评委判读错盘的比例', unit: '百分点', lowerBetter: true, of: (r) => (!r.progMisread && judgeCount(r) === 1 && judges.length >= 2 ? 100 : 0) },
     { key: 'decl', name: '声明合格率', unit: '百分点', lowerBetter: false, mmd: (T.min_meaningful_difference || {}).declaration_pass_rate_pp, primary: true, of: (r) => (r.declPass ? 100 : 0) },
   ]
+  if (review05) {
+    // v0.5 主分：主评委全量；复核不合格、改全量双评的模型按两位评委平均（6.1、第 8 节）
+    const fd = new Set(review05.fullDoubleJudging)
+    metrics.push({ key: 'main05', name: `主分（v0.5：评委 ${review05.main}${fd.size ? `；${Array.from(fd).join('、')} 改全量双评，取两评委平均` : ''}）`, unit: '分', mmd: (T.min_meaningful_difference || {}).main_score_points, primary: true,
+      of: (r) => { const v = ((review05.scores || {})[r.system] || {})[r.repeat > 1 ? `${r.id}#${r.repeat}` : r.id]; return typeof v === 'number' ? v : null } })
+  }
   for (const j of judges) {
     const mmd = (T.min_meaningful_difference || {}).main_score_points
     metrics.push({ key: `main:${j}`, name: `主分（评委 ${j}）`, unit: '分', mmd, of: (r) => (r.byJudge[j] && r.byJudge[j].ok ? r.byJudge[j].total : null) })
@@ -837,13 +960,21 @@ function thresholdsAnalysis(T, rows, judges, { earliestAnswer } = {}) {
   const frozen = (/(\d{4}-\d{2}-\d{2})/.exec(String(T.frozen_at || '')) || [])[1] || null
   const first = earliestAnswer || rows.map((r) => r.answeredOn).filter(Boolean).sort()[0] || null
   let freeze
-  if (!frozen || !first) freeze = { status: '没法核对', frozen, first }
+  if (gitFreeze) freeze = { status: '过', frozen: `git ${gitFreeze.commit.slice(0, 12)} ${gitFreeze.committedAt}`, first: gitFreeze.firstImportAt, sha256: gitFreeze.sha256 }
+  else if (!frozen || !first) freeze = { status: '没法核对', frozen, first }
   else if (frozen < first) freeze = { status: '过', frozen, first }
   else if (T.timing_disclosure) freeze = { status: '没过，按披露放行', frozen, first, disclosure: T.timing_disclosure }
   else throw new Error(`阈值文件冻结于 ${frozen}，晚于（或同日于）最早答卷 ${first}，文件里也没有 timing_disclosure：不按它出结论`)
   return { file: T.file, sha12: T.sha12, version: T.version, resamples: T.interval.resamples, seed: T.interval.seed, k: T.primary_family.k,
     primary: family(T.primary_family.comparisons, true), secondary: family((T.secondary || {}).comparisons || [], false), metrics: metrics.map((m) => ({ key: m.key, name: m.name, primary: !!m.primary })), levels, unstable, freeze,
     excluded: levels.filter((x) => !x.inFamily).map((x) => x.system) }
+}
+function review05Lines(rv) {
+  const p = (x) => (x === null || x === undefined ? '—' : (100 * x).toFixed(1) + '%'), f = (x) => (x === null || x === undefined ? '—' : x.toFixed(2))
+  const L = ['', `### 复核与双评（6.1；主评委 ${rv.main}，复核评委 ${rv.review}）`, '', '| 模型 | 复核份数 | 逐点一致率 [区间] | κ [区间] | 逐份分差均值（主−复核）[区间] | 两两结论翻转 | 结论 |', '|---|---|---|---|---|---|---|']
+  for (const [m, x] of Object.entries(rv.models)) L.push(`| ${m} | ${x.reviewed}/${x.total} | ${p(x.agreement.point)} [${p(x.agreement.ci95[0])}, ${p(x.agreement.ci95[1])}] | ${f(x.kappa.value)} [${f(x.kappa.ci95[0])}, ${f(x.kappa.ci95[1])}] | ${f(x.meanDiff.mean)} [${f(x.meanDiff.ci95[0])}, ${f(x.meanDiff.ci95[1])}] | ${x.flips.length ? x.flips.map((y) => y.pair).join('、') : '无'} | ${x.pass ? '合格' : `**改全量双评**：${x.fails.join('；')}`} |`)
+  L.push('', `合格线：逐点一致率区间下限 ≥ ${100 * rv.gate.agreementLow}%；逐份分差均值区间在 ±${rv.gate.meanDiffAbs} 分内；两两结论不翻转。改全量双评的模型，主分按两位评委平均报。`, '')
+  return L
 }
 function thresholdsLines(t) {
   const f1 = (x) => (typeof x === 'number' ? (Math.round(x * 10) / 10).toFixed(1) : '—')
@@ -1072,7 +1203,24 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const comparePicks = fs.existsSync(cpF) ? (() => { const c = JSON.parse(fs.readFileSync(cpF, 'utf8')); return (c.groups || [c]).map((g) => ({ title: g.title || '指定对比', note: g.note || '', res: ST.comparePairs(perQ, { only: g.pairs }) })) })() : []
   // comparePick 保留为第一组（旧脚本按它读）
   const comparePick = comparePicks[0] || null
-  const thresholds = THRESHOLDS_FILE ? thresholdsAnalysis(loadThresholds(THRESHOLDS_FILE), rows, judges) : null
+  // v0.5 复核与双评（6.1）、锚点重评（5.3）：主、复核评委名取 --main-judge/--review-judge，或 thresholds.json 的 review.main/review.review
+  const T05 = THRESHOLDS_FILE ? loadThresholds(THRESHOLDS_FILE) : null
+  const rvCfg = Object.assign({}, (T05 && T05.review) || {}, REVIEW05 || {})
+  let review05 = null
+  if (rvCfg.main && rvCfg.review && judges.includes(rvCfg.main) && judges.includes(rvCfg.review)) {
+    const jt = judgedTable(rows, rvCfg.main, rvCfg.review)
+    review05 = V05.reviewMetrics(jt, { gate: Object.assign({}, V05.REVIEW_GATE, rvCfg.gate || {}), seed: rvCfg.seed || 1, blockOf: blockOfFrom(T05) })
+    // 改全量双评的模型：每题按两位评委平均；缺复核分的题由 V05.mainScores 报错停下（口径同一处），不悄悄丢掉
+    Object.assign(review05, { main: rvCfg.main, review: rvCfg.review, scores: V05.mainScores(jt, review05.fullDoubleJudging) })
+  }
+  const anchors05 = readAnchors(dir)
+  const thresholds = THRESHOLDS_FILE ? (() => {
+    const T = T05
+    // v0.5 起（PLAN 5.3）：比 thresholds.json 的 git 提交时间和导入日志里第一份答卷的导入时间，不比 frozen_at、不比文件修改时间
+    const gitMode = V05.isV05(T.version) || T.freeze_check === 'git'
+    const gitFreeze = gitMode ? V05.freezeCheck({ thresholdsFile: THRESHOLDS_FILE, firstImportAt: firstAnswerAt(dir), expectedSha: T.expected_sha256 || process.env.PBB_THRESHOLDS_SHA256 || null }) : null
+    return thresholdsAnalysis(T, rows, judges, { gitFreeze, review05 })
+  })() : null
   const ranks = systems.length >= 2 ? IT.bootstrapRanks(perQ, { n: 1000, seed: 1 }) : null
   // 同一题多次作答的波动：每个系统每题各次重复的标准差，再按题合并（方差平均后开方）
   const repeatSD = {}
@@ -1272,7 +1420,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     set, paperMode: !!(FILES.EXAM_RUBRIC_PAPERS && set === 'exam'), version: set === 'exam' ? `${examPaperVersion()}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
-    pairwise8, comparePick, comparePicks, thresholds, negDeduped: FILES.EXAM_RUBRIC_PAPERS ? dedupList : undefined, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
+    pairwise8, comparePick, comparePicks, thresholds, review05, anchors05, negDeduped: FILES.EXAM_RUBRIC_PAPERS ? dedupList : undefined, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
     answerFatal: rows.filter((r) => r.answerFatal).map((r) => `${r.system} ${r.id}#${r.repeat}（${r.fatalBy.join('、')}）：${r.score && r.score.total != null ? RB.round1(r.score.total) : '未评'}`), kappa, retest, caliber, realSystems,
     // 没做重评时，run 目录里的 retest-note.txt 写明沿用哪批的自洽结果（如 v2 沿用 pilot-models-v1）
     retestNote: fs.existsSync(path.join(dir, 'retest-note.txt')) ? fs.readFileSync(path.join(dir, 'retest-note.txt'), 'utf8').trim() : null,
@@ -1751,6 +1899,8 @@ function toMarkdown04(v) {
   L.push('### 自我偏好（简单算法）', '', v.selfPreference.length ? v.selfPreference.map((x) => `- ${x.judges.join(' 与 ')} 评 ${x.systems.join(' 与 ')}：${x.value}${x.warn ? '（超过 3 分：同家评委，存在自我偏好，不能当公开榜）' : ''}`).join('\n') : '- 不适用（系统名里没有和评委同名的模型）', '')
   if (v.negDeduped) L.push('### 负分去重（分卷模式）', '', `同一份答卷同一题两条以上负分命中、引文重叠的，只计扣分最重的一条：已去重 ${v.negDeduped.length} 条。`, ...(v.negDeduped.length ? ['', ...v.negDeduped.map((x) => `- ${x}`)] : []), '')
   if (v.thresholds) L.push(...thresholdsLines(v.thresholds))
+  if (v.review05) L.push(...review05Lines(v.review05))
+  if (v.anchors05 && v.anchors05.length) L.push('', '### 锚点重评（5.3）', '', '| 模型 | 锚点份数 | 逐点一致率 | 门槛 | 缺 | 结论 |', '|---|---|---|---|---|---|', ...v.anchors05.map((a) => `| ${a.model || '—'} | ${a.anchors} | ${a.agreement === null ? '—' : (100 * a.agreement).toFixed(1) + '%'} | ${(100 * a.gate).toFixed(0)}% | ${a.missing.length} | ${a.action} |`), '')
   for (const cp of v.comparePicks || (v.comparePick ? [v.comparePick] : [])) {
     if (!Object.keys(cp.res).length) continue
     L.push(`### ${cp.title}（逐题配对差；Holm 只在本组这几对里校正）`, '')
@@ -2592,6 +2742,8 @@ function cmdImportPaste(o) {
   const paperOfId = (id) => (ids.indexOf(id) < 0 ? null : Math.floor(ids.indexOf(id) / perPaper) + 1)
   const passLog = {}
   const prompt = require('./lib/prompt.cjs')
+  // v0.5 起（卷版本 ≥ v0.5，或 --strict-import）：重复答卷拒收、3.4 记录字段缺了拒收、写导入日志 import-log.json（冻结检查要用）
+  const v05 = V05.isV05(ver.paper) || !!o.strictImport
   const old = listAnswers(dir)
   const report = { imported: [], unrecognized: [], missing: [], damaged: [], repeats: [], notes: preNotes, passphrase: {} }
   const format = (man && man.format) || 'full', short = format === 'web-short'
@@ -2614,10 +2766,18 @@ function cmdImportPaste(o) {
       userMessage: prompt.userMessage(q, sol), systemPromptSha12: crypto.createHash('sha256').update(msgs[0].content).digest('hex').slice(0, 12),
       text: r1.text, pasteFixes: r1.fixes }, extra)
     if (q.turn2) Object.assign(rec, { userMessage2: q.turn2, text2: r2.text, pasteFixes2: r2.fixes })
-    writeJson(path.join(dir, 'answers', code, `${q.id}__r${repeat}.json`), rec)
-    report.imported.push(`${code} ${q.id}#${repeat}`)
+    if (v05) {
+      // v0.5（PLAN 3.4）：作答记录字段从 conditions.json 取（键可写代号或“代号-rN”），缺了整批拒收（见下）
+      const cr = condFile[`${code}-r${repeat}`] || condFile[code] || {}
+      const bad = V05.checkAnswerRecord(cr, `${code}${repeat > 1 ? `-r${repeat}` : ''}：`)
+      if (bad.length) bad.forEach((b) => v05Bad.add(b))
+      rec.answerRecord = Object.fromEntries(V05.ANSWER_FIELDS.map((f) => [f, cr[f] === undefined ? null : cr[f]]))
+      pendingLog.push({ code, id: q.id, repeat, sha: V05.sha256(`${t1}\n\u0000\n${t2 === undefined ? '' : t2}`), source: src })
+    }
+    pending.push({ file: path.join(dir, 'answers', code, `${q.id}__r${repeat}.json`), rec, label: `${code} ${q.id}#${repeat}` })
     return rec
   }
+  const pending = [], pendingLog = [], v05Bad = new Set()
   const conds = new Set()
   // --codes B,E,E-r2：只导这几份（整卷按文件名去掉 .md 对，分题按目录名对）；同一目录里收卷日期不同的分批导，各批写各自的 --date
   const onlyCodes = o.codes && o.codes !== true ? new Set(String(o.codes).split(',').map((x) => x.trim()).filter(Boolean)) : null
@@ -2678,6 +2838,25 @@ function cmdImportPaste(o) {
     }
   }
   if (conds.size > 1) throw new Error(`paste/answers 里同时有整卷导出和分题回答：两种答题条件不能放进同一个 run，请分开`)
+  // 先全部核完再落盘：有一处拒收就整批不写（免得写一半）
+  const logFile = path.join(dir, 'import-log.json')
+  let skipKeys = new Set()
+  if (v05) {
+    if (v05Bad.size) throw new Error(`作答记录字段不全（PLAN 3.4），整批拒收；写进 ${pasteName}/answers/conditions.json：\n  - ${Array.from(v05Bad).join('\n  - ')}`)
+    const log = readJson(logFile, [])
+    const g = V05.guardDuplicates(log, pendingLog, { retakeReason: o.retakeReason && o.retakeReason !== true ? String(o.retakeReason) : null })
+    if (g.reject.length) throw new Error(`重复答卷拒收（PLAN 2.1 第 4 条），整批不导：\n  - ${g.reject.map((x) => x.why).join('\n  - ')}`)
+    skipKeys = new Set(g.skip.map((x) => x.key))
+    if (g.skip.length) report.notes.push(`${g.skip.length} 份和导入日志里的内容相同，跳过（不算第二份）`)
+    const now = new Date().toISOString()
+    for (const x of g.accept) log.push(Object.assign({ key: x.key, code: x.code, id: x.id, repeat: x.repeat, sha: x.sha, source: x.source, importedAt: now }, x.repeat > 1 ? { retakeReason: String(o.retakeReason) } : {}))
+    writeJson(logFile, log)
+  }
+  for (const x of pending) {
+    if (skipKeys.has(V05.answerKey(x.rec.system, x.rec.id, x.rec.repeat))) continue
+    writeJson(x.file, x.rec)
+    report.imported.push(x.label)
+  }
   const prevConds = new Set(old.map(answerCondition))
   const cond = Array.from(conds)[0]
   const sameBoard = short && old.every((a) => answerFormat(a) === 'web-short' && !['演示', '导入批次'].includes(answerCondition(a)))  // web-short 下网页版和 API 可同榜
@@ -2726,6 +2905,8 @@ async function main() {
   if (o.pb) pb.usePB(o.pb === true ? null : o.pb)
   if (o.provider === 'demo') Object.assign(o, { provider: 'mock', mock: demoMock, model: o.model || 'demo', demo: true })
   const cmd = o._[0]
+  if (o.judgeTpl && o.judgeTpl !== true) process.env.PBB_JUDGE_TPL_V05 = path.resolve(String(o.judgeTpl))
+  if (o.standardV05 && o.standardV05 !== true) process.env.PBB_STANDARD_V05 = path.resolve(String(o.standardV05))
   if (cmd === 'ask') return cmdAsk(o)
   if (cmd === 'grade') return cmdGrade(o)
   if (cmd === 'judge') return cmdJudge(o)
@@ -2736,6 +2917,7 @@ async function main() {
   if (cmd === 'make-q') return cmdMakeQ(o)
   if (cmd === 'make-paste') return cmdMakePaste(o)
   if (cmd === 'leak-check') return cmdLeakCheck(o)
+  if (cmd === 'v05') return cmdV05(o)
   if (cmd === 'recheck-plan') return cmdRecheckPlan(o)
   if (cmd === 'recheck-apply') return cmdRecheckApply(o)
   if (cmd === 'direction-apply') return cmdDirectionApply(o)
@@ -2754,12 +2936,131 @@ if (require.main === module) main().catch((e) => { console.error(`出错：${e.m
 // ---------- leak-check ----------
 // 考试题不公开：盘（本卦＋动爻）、报数、起卦时刻、问题原文都不许出现在仓库里，历史也算（git log -p 全量）。
 // 已知并接受的重合写在 EXAM-replacements.md 的 leakAllow（按题号＋类别豁免，写明理由）。
+// ---------- v05：PBB v0.5 程序线的独立工具（输入都是 JSON 文件，输出写 --out 或 runs/<run>/ 下；不调任何接口）----------
+//   v05 freeze-check   --thresholds <thresholds.json> --run R [--freeze FREEZE.md]   git 提交时间早于导入日志第一份答卷；FREEZE 里的哈希逐个核
+//   v05 fp-check       --new <题.json> [--ref <题.json,…>] [--skill-web <SKILL-web.md>]   结构指纹（体、用、互、变、月令）五项同拒用、四项同警告（要 PB 源码）
+//   v05 compare        --scores <perQ.json> --families <族.json> [--ledger <ledger.json>] [--blocks <块.json>]   比较族（7.2）＋分档（7.4）
+//   v05 review-sample  --questions <题号.json> [--blocks …] [--rate 0.2] --seed N     复核抽题（所有模型同一批题）
+//   v05 review-check   --input <judged.json> [--gate <门槛.json>]                       6.1 四项指标，不合格的模型标“改全量双评”
+//   v05 anchor-sample  --answers <答卷清单.json> [--n 30] --seed N；v05 anchor-check --first <a.json> --again <b.json> --model M [--gate 0.95]
+//   v05 isolation-check --transcripts <目录> --model <登记的完整模型 ID> --out <isolation-check.json>   claude -p stream-json 转录每份一行：任何 tool_use 越界；init 的 tools/mcp_servers/plugins/skills 全空、apiKeySource none、model 等于登记；<名>.model 可单列该份的模型 ID
+//   v05 accuracy       --answers <答.json> --results <结果表.json> [--config <口径.json>]   准确分对分（第 9 节、附录 C3）
+//   v05 simulate       [--groups 1000] [--sd 18] [--seed N]                               模拟检验（7.6）
+//   v05 judge-import   --run R --judge J --replies <目录>   导入外面评委的结果（v0.5 带 3.4 评分记录字段，缺了拒收）；私有导入脚本请调 importJudgeReply
+//   v05 judge-tpl-check --judge-tpl <模板> --standard-v05 <STANDARD>   评委模板【评分规则原文】和 STANDARD 逐字比对
+//   v0.5 评委模板（私有）：--judge-tpl 或 PBB_JUDGE_TPL_V05；report 加 --main-judge J1 --review-judge J2（或 thresholds.json review 段）出复核与双评
+function cmdV05(o) {
+  const act = o._[1]
+  const rj = (k, d) => (o[k] && o[k] !== true ? JSON.parse(fs.readFileSync(path.resolve(String(o[k])), 'utf8')) : d)
+  const num = (k, d) => (o[k] && o[k] !== true ? Number(o[k]) : d)
+  const out = (def, v) => { const f = o.out && o.out !== true ? path.resolve(String(o.out)) : def; if (f) writeJson(f, v); console.log(JSON.stringify(v, null, 2).slice(0, 4000)); if (f) console.log(`→ ${f}`); return v }
+  if (act === 'freeze-check') {
+    if (!o.thresholds || o.thresholds === true) throw new Error('要给 --thresholds')
+    const dir = runDir(o)
+    const r = V05.freezeCheck({ thresholdsFile: path.resolve(String(o.thresholds)), firstImportAt: firstAnswerAt(dir) })
+    if (o.freeze && o.freeze !== true) r.freezeHashes = V05.freezeHashes(path.resolve(String(o.freeze)))
+    out(null, r)
+    if (!r.ok || (r.freezeHashes && !r.freezeHashes.ok)) process.exitCode = 1
+    return r
+  }
+  if (act === 'fp-check') {
+    const solve = (q) => V05.structFingerprint(pb.solve(q))
+    const news = rj('new', []).map((q) => ({ id: q.id, src: 'new', fp: solve(q) }))
+    const refs = []
+    for (const f of String(o.ref && o.ref !== true ? o.ref : '').split(',').filter(Boolean)) for (const q of JSON.parse(fs.readFileSync(path.resolve(f), 'utf8'))) refs.push({ id: q.id, src: path.basename(f), fp: solve(q) })
+    for (const [id, q] of allQuestions()) if (q.when && q.nums) { try { refs.push({ id, src: '题集', fp: solve(q) }) } catch (e) { if (!require('../../core/need.cjs').isNeed(e)) throw e } }
+    if (o.skillWeb && o.skillWeb !== true) { const fp = V05.fingerprintFromBoard(fs.readFileSync(path.resolve(String(o.skillWeb)), 'utf8')); if (!fp) throw new Error('SKILL-web 里读不出示例盘的五项指纹'); refs.push({ id: '示例盘', src: 'SKILL-web', fp }) }
+    const r = V05.fingerprintDedup(news, refs)
+    out(null, r)
+    if (!r.ok) process.exitCode = 1
+    return r
+  }
+  if (act === 'compare') {
+    const perQ = rj('scores'), spec = rj('families'), blockOf = rj('blocks', {})
+    if (!perQ || !spec) throw new Error('要给 --scores 和 --families')
+    const ledgerFile = o.ledger && o.ledger !== true ? path.resolve(String(o.ledger)) : null
+    const plan = V05.planFamilies(spec)
+    const r = V05.runFamilies(plan, { perQ, blockOf, resamples: spec.resamples || 2000, seed: spec.seed || 1, mmd: spec.mmd === undefined ? 5 : spec.mmd, ledger: ledgerFile ? readJson(ledgerFile, {}) : {} })
+    if (ledgerFile) writeJson(ledgerFile, r.ledger)
+    const scores = Object.fromEntries(Object.entries(perQ).map(([m, qs]) => { const v = Object.values(qs); return [m, v.reduce((a, x) => a + x, 0) / v.length] }))
+    return out(null, { families: r.families, tiers: V05.tiers(scores, r.families) })
+  }
+  if (act === 'review-sample') return out(null, { questions: V05.sampleReview({ questions: rj('questions'), blockOf: rj('blocks', {}), rate: num('rate', 0.2), seed: num('seed', 1) }) })
+  if (act === 'review-check') return out(null, V05.reviewMetrics(rj('input'), { gate: Object.assign({}, V05.REVIEW_GATE, rj('gate', {})), blockOf: rj('blocks', {}) }))
+  if (act === 'anchor-sample') return out(null, { anchors: V05.sampleAnchors({ answers: rj('answers'), n: num('n', 30), seed: num('seed', 1) }) })
+  if (act === 'anchor-check') { const r = V05.anchorCheck(rj('first'), rj('again'), { gate: num('gate', 0.95), model: o.model }); out(o.run && o.model ? path.join(runDir(o), 'anchors', `${o.model}.json`) : null, r); if (!r.ok) process.exitCode = 1; return r }
+  if (act === 'judge-import') {
+    // --replies <目录>/<代号>/<题号>__r<遍>.json，每个文件 { "record": { judge_model_id, judged_at, judge_prompt_sha, judge_role }, "reply": 评委原样输出（JSON 或文本） }
+    const dir = runDir(o)
+    if (!o.judge || o.judge === true || !o.replies || o.replies === true) throw new Error('要给 --judge 评委名 和 --replies 目录')
+    const base = path.resolve(String(o.replies))
+    const ansMap = new Map(listAnswers(dir).map((a) => [`${a.system}/${a.id}#${a.repeat}`, a]))
+    let n = 0, same = 0
+    const bad = []
+    for (const sys of fs.readdirSync(base).filter((x) => fs.statSync(path.join(base, x)).isDirectory()).sort()) for (const f of fs.readdirSync(path.join(base, sys)).filter((x) => /__r\d+\.json$/.test(x)).sort()) {
+      const [, id, rep] = /^(.+)__r(\d+)\.json$/.exec(f)
+      const ans = ansMap.get(`${sys}/${id}#${rep}`)
+      if (!ans) { bad.push(`${sys}/${f}：run 里没有这份答卷`); continue }
+      const x = JSON.parse(fs.readFileSync(path.join(base, sys, f), 'utf8'))
+      try { const r = importJudgeReply({ dir, judgeName: String(o.judge), ans, reply: x.reply, record: x.record || {} }); if (r.alreadyImported) same++; else n++ } catch (e) { bad.push(`${sys}/${f}：${e.message}`) }
+    }
+    logMeta(dir, { cmd: 'judge-import', judge: String(o.judge), imported: n, alreadyImported: same, rejected: bad })
+    const r = { imported: n, alreadyImported: same, rejected: bad }
+    out(null, r)
+    if (bad.length) process.exitCode = 1
+    return r
+  }
+  if (act === 'judge-tpl-check') {
+    // 冻结前：模板能解析、【评分规则原文】和 STANDARD 逐字一致（--judge-tpl、--standard-v05 或对应环境变量）
+    if (!process.env.PBB_JUDGE_TPL_V05) throw new Error('judge-tpl-check 要给评委模板：--judge-tpl <路径>（或环境变量 PBB_JUDGE_TPL_V05）')
+    if (!process.env.PBB_STANDARD_V05) throw new Error('judge-tpl-check 要给冻结的 STANDARD：--standard-v05 <路径>（或环境变量 PBB_STANDARD_V05）')
+    for (const f of [process.env.PBB_JUDGE_TPL_V05, process.env.PBB_STANDARD_V05]) if (!fs.existsSync(path.resolve(f))) throw new Error(`judge-tpl-check：文件不存在 ${f}`)
+    const T = V05.parseJudgeTemplate(fs.readFileSync(path.resolve(process.env.PBB_JUDGE_TPL_V05), 'utf8'))
+    const r = process.env.PBB_STANDARD_V05 ? V05.rulesSectionCheck(T.rulesSection, fs.readFileSync(path.resolve(process.env.PBB_STANDARD_V05), 'utf8')) : { ok: false, problems: ['没给 STANDARD（--standard-v05 或 PBB_STANDARD_V05）'] }
+    out(null, { parsed: true, rulesSectionCheck: r })
+    if (!r.ok) process.exitCode = 1
+    return r
+  }
+  if (act === 'isolation-check') {
+    if (!o.transcripts || o.transcripts === true) throw new Error('要给 --transcripts <目录>')
+    const tdir = path.resolve(String(o.transcripts))
+    const globalAllowed = String(o.allowed && o.allowed !== true ? o.allowed : '').split(',').filter(Boolean)
+    const rows = fs.readdirSync(tdir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => {
+      const af = path.join(tdir, f.replace(/\.jsonl$/, '.allowed.json'))
+      const allowedFiles = fs.existsSync(af) ? JSON.parse(fs.readFileSync(af, 'utf8')) : globalAllowed
+      const mf = path.join(tdir, f.replace(/\.jsonl$/, '.model'))
+      const expectedModel = fs.existsSync(mf) ? fs.readFileSync(mf, 'utf8').trim() : (o.model && o.model !== true ? String(o.model) : null)
+      const r = V05.isolationCheck(fs.readFileSync(path.join(tdir, f), 'utf8'), { allowedFiles, expectedModel })
+      return { transcript: f, model: expectedModel, ok: r.ok, toolCalls: r.toolCalls, issues: r.issues, action: r.ok ? '' : '作废，走 -r2 用新子代理重答（第 8 节）' }
+    })
+    const r = { checked: new Date().toISOString(), total: rows.length, flagged: rows.filter((x) => !x.ok).map((x) => x.transcript), rows }
+    out(o.run ? path.join(runDir(o), 'isolation-check.json') : null, r)
+    if (r.flagged.length) process.exitCode = 1
+    return r
+  }
+  if (act === 'accuracy') return out(null, V05.scoreAccuracy(rj('answers'), rj('results'), rj('config', {})))
+  if (act === 'simulate') return out(null, V05.simulate({ groups: num('groups', 1000), sd: num('sd', 18), seed: num('seed', 20261215), resamples: num('resamples', 999) }))
+  throw new Error(`v05 不认识的动作：${act}（freeze-check、fp-check、compare、review-sample、review-check、anchor-sample、anchor-check、isolation-check、accuracy、simulate）`)
+}
+
+function leakExamFile(f) {
+  if (!fs.existsSync(f)) throw new Error(`leak-check --exam：文件不存在 ${f}`)
+  if (/\.json$/i.test(f)) {
+    const qs = JSON.parse(fs.readFileSync(f, 'utf8'))
+    if (!Array.isArray(qs)) throw new Error(`leak-check --exam：${path.basename(f)} 要是题的数组`)
+    for (const q of qs) if (!q.id || !Array.isArray(q.nums) || !q.when) throw new Error(`leak-check --exam：${path.basename(f)} 里 ${q.id || '?'} 缺 id、nums 或 when`)
+    return qs
+  }
+  return require('./lib/devset.cjs').loadDevset(f)
+}
 function cmdLeakCheck(o = {}) {
   const { execFileSync } = require('child_process')
   if (!fs.existsSync(FILES.DEVSET)) throw new Error('leak-check 要考试题：请用 PBB_DEVSET 指向 DEV-SET.md')
   const repo = path.resolve(o.repo && o.repo !== true ? String(o.repo) : path.join(__dirname, '..', '..', '..'))
   const git = (...a) => execFileSync('git', ['-C', repo, ...a], { maxBuffer: 1 << 30 }).toString()
-  const qs = loadExam(FILES.DEVSET).map((q) => { const sol = pb.solve(Object.assign({ level: '半盘' }, q)); return Object.assign({}, q, { ben: sol.truth.pan.ben.name, mv: sol.truth.pan.moving_line.label }) })
+  // 另外的考卷（v0.3、v0.5 等）：--exam 文件,文件（DEV-SET 格式的 .md，或 [{id, nums, when, question?}] 的 .json）。豁免统一写在 EXAM-replacements.md 的 leakAllow
+  const extra = String(o.exam && o.exam !== true ? o.exam : process.env.PBB_LEAK_EXAMS || '').split(',').filter(Boolean).flatMap((f) => leakExamFile(path.resolve(f)))
+  const qs = loadExam(FILES.DEVSET).concat(extra).map((q) => { const sol = pb.solve(Object.assign({ level: '半盘' }, q)); return Object.assign({}, q, { ben: sol.truth.pan.ben.name, mv: sol.truth.pan.moving_line.label }) })
   const files = Array.from(new Set((git('ls-files') + git('ls-files', '--others', '--exclude-standard')).split('\n').filter(Boolean)))
   const texts = []
   for (const f of files) { const p = path.join(repo, f); if (fs.existsSync(p) && fs.statSync(p).isFile() && !/\.(png|jpe?g|gif|ico|pdf|woff2?|ttf)$/i.test(f)) texts.push({ where: f, text: fs.readFileSync(p, 'utf8') }) }
@@ -2779,4 +3080,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { loadThresholds, pairedBootstrap, thresholdsAnalysis, thresholdsLines, classScore, examRubricFiles, paperCaliber, examRubric, examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { leakExamFile, cmdLeakCheck, firstAnswerAt, blockOfFrom, judgedTable, review05Lines, readAnchors, importJudgeReply, batchPromptV05, judgeTemplateV05, cmdV05, loadThresholds, pairedBootstrap, thresholdsAnalysis, thresholdsLines, classScore, examRubricFiles, paperCaliber, examRubric, examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }

@@ -1,0 +1,538 @@
+#!/usr/bin/env node
+// PBB v0.5 程序线自测：全用造出来的假数据，不读任何私有文件、不调接口。PB 源码不是必需的（盘读 practice-boards.json）。
+// 用法：node harness/tracks/meihua/selftest-v05.cjs   （产物写到临时目录，跑完删掉）
+// 模拟检验（7.6，1000 组）较慢，默认跑 200 组只核程序能跑；PBB_SIM_FULL=1 跑满 1000 组并按判据断言
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const assert = require('assert')
+const { execFileSync } = require('child_process')
+const V = require('./lib/v05.cjs')
+const P = require('./lib/prompt.cjs')
+
+let passed = 0, failed = 0
+const out = []
+function check(name, fn) {
+  try { fn(); passed++; out.push(`  ✓ ${name}`) } catch (e) { failed++; out.push(`  ✗ ${name}：${e.stack.split('\n').slice(0, 3).join(' | ')}`) }
+}
+const TMP = fs.mkdtempSync(path.join(process.env.PBB_SELFTEST_TMP || os.tmpdir(), 'pbb-v05-'))
+
+// ── 盘面应期一行（4.6）──
+const fakeYq = (limit) => ({
+  limit,
+  cands: [ // 故意不按名次放：程序要按 rank 排，且只列 PB 给的这几段
+    { text: '3.5', start: '2031-03-05', end: '2031-03-05', rank: 3, gzs: [{ gz: '甲子', rel: '生体' }] },
+    { text: '3.8–3.9', start: '2031-03-08', end: '2031-03-09', rank: 1, gzs: [{ gz: '丁卯', rel: '比和' }, { gz: '戊辰', rel: '体克' }] },
+    { text: '3.2', start: '2031-03-02', end: '2031-03-02', rank: 2, gzs: [{ gz: '辛酉', rel: '克体' }] },
+  ],
+})
+const one = (c) => `${c.text}（${c.gzs.map((g) => `${g.gz}，${g.rel}`).join('；')}）`
+check('应期一行：“N 日内（到 X 月 X 日）；候选按 PB 排名 ①②③”，按 PB 名次排，只列 PB 返回的那几段', () => {
+  const line = P.yingqiLine(fakeYq({ n: 12, until: '2031-03-13', beyond: false, cap: 60 }), one)
+  assert.strictEqual(line, '应期（日）：12 日内（到 3 月 13 日）；候选按 PB 排名：① 3.8–3.9（丁卯，比和；戊辰，体克） ② 3.2（辛酉，克体） ③ 3.5（甲子，生体）')
+})
+check('应期一行：期限超出 60 天窗口写“期限在 60 天外，只按生克排”；0 段写“期限内无合卦气之日”', () => {
+  assert(/^应期（日）：期限在 60 天外，只按生克排；候选按 PB 排名：① 3\.8–3\.9/.test(P.yingqiLine(fakeYq({ n: 70, until: '2031-05-01', beyond: true, cap: 60 }), one)))
+  assert.strictEqual(P.yingqiLine({ limit: { n: 5, until: '2031-03-06', beyond: false, cap: 60 }, cands: [] }, one), '应期（日）：5 日内（到 3 月 6 日）；期限内无合卦气之日')
+})
+check('应期一行：旧盘（没有 limit，PB 旧算法）照旧格式“应期候选（日）：…”，按原顺序', () => {
+  const boards = require('./lib/pb.cjs').boards().boards
+  const b = JSON.parse(JSON.stringify(boards[0]))
+  delete b.extra.yingqi.limit // 当成旧算法出的盘（没有期限）
+  const sol = { id: b.id, ganzhi: b.ganzhi, timestamp: b.timestamp, truth: b.truth, extra: b.extra }
+  const old = P.boardText(sol, '半盘').split('\n').find((l) => /^应期候选（日）：/.test(l))
+  assert(old && old.includes(one(b.extra.yingqi.cands[0])))
+  sol.extra.yingqi = Object.assign(fakeYq({ n: 12, until: '2031-03-13', beyond: false, cap: 60 }))
+  const nu = P.boardText(sol, '半盘').split('\n').filter((l) => /^应期/.test(l))
+  assert.deepStrictEqual(nu, ['应期单位：日', '应期（日）：12 日内（到 3 月 13 日）；候选按 PB 排名：① 3.8–3.9（丁卯，比和；戊辰，体克） ② 3.2（辛酉，克体） ③ 3.5（甲子，生体）'])
+})
+check('应期期限：独立按先天数＋时支算 N 和到期日，和 PB 标题句对；对不上报错；旧标题（约 N 天后）返回 null', () => {
+  // 兑 2 ＋ 离 3 ＋ 未时 8 ＝ 13；起卦当天算第 0 天，第 13 天是 1 月 28 日
+  const x = { ganzhiText: '丙午 辛丑 甲午 辛未', timestamp: '2027-01-15 13:25:00', upper: '兑', lower: '离' }
+  assert.deepStrictEqual(V.yingqiLimit('T', Object.assign({ centerText: '13天内，到1月28日为止' }, x)), { n: 13, until: '2027-01-28', beyond: false, cap: 60 })
+  assert.throws(() => V.yingqiLimit('T', Object.assign({ centerText: '13天内，到1月29日为止' }, x)), /对不上/)
+  assert.strictEqual(V.yingqiLimit('T', Object.assign({ centerText: '约13天后，1月28日前后' }, x)), null)
+  // 跨年：坤 8 ＋ 坤 8 ＋ 亥时 12 ＝ 28
+  assert.strictEqual(V.yingqiLimit('T', { ganzhiText: '甲 乙 丙 丁亥', timestamp: '2030-12-20 22:00:00', upper: '坤', lower: '坤', centerText: '28天内，到1月17日为止' }).until, '2031-01-17')
+})
+
+// ── 重复答卷（2.1 第 4 条）──
+check('重复答卷：同代号同题同遍、内容不同 → 拒收；内容相同 → 跳过（重跑导入）；-r2 要有上一遍和重答理由', () => {
+  const log = [{ key: 'A#5A01#1', code: 'A', id: '5A01', repeat: 1, sha: 'x', source: 'answers/A.md', importedAt: '2031-01-01T00:00:00Z' }]
+  let g = V.guardDuplicates(log, [{ code: 'A', id: '5A01', repeat: 1, sha: 'y', source: 'answers/A.md' }])
+  assert(g.reject.length === 1 && /第二份答卷拒收/.test(g.reject[0].why))
+  g = V.guardDuplicates(log, [{ code: 'A', id: '5A01', repeat: 1, sha: 'x' }]); assert(g.skip.length === 1 && !g.reject.length)
+  g = V.guardDuplicates(log, [{ code: 'A', id: '5A01', repeat: 2, sha: 'z' }]); assert(g.reject.length === 1 && /retake-reason/.test(g.reject[0].why))
+  g = V.guardDuplicates(log, [{ code: 'A', id: '5A01', repeat: 2, sha: 'z' }], { retakeReason: '作答隔离作废' }); assert(g.accept.length === 1)
+  g = V.guardDuplicates(log, [{ code: 'B', id: '5A01', repeat: 2, sha: 'z' }], { retakeReason: '作答隔离作废' }); assert(g.reject.length === 1 && /没有第 1 遍/.test(g.reject[0].why))
+})
+check('重复答卷：同一批里同一 代号＋题号＋第几遍 两份内容不同 → 两份都拒收；内容相同 → 只收一份', () => {
+  let g = V.guardDuplicates([], [{ code: 'C', id: '5A02', repeat: 1, sha: 'p' }, { code: 'C', id: '5A02', repeat: 1, sha: 'q' }])
+  assert(g.reject.length === 2 && !g.accept.length && /同一批里有 2 份/.test(g.reject[0].why))
+  g = V.guardDuplicates([], [{ code: 'C', id: '5A02', repeat: 1, sha: 'p' }, { code: 'C', id: '5A02', repeat: 1, sha: 'p' }])
+  assert(g.accept.length === 1 && !g.reject.length)
+})
+// ── 记录字段（3.4）──
+check('记录字段：答卷缺 model_id／时间／思考档，或时间不是北京时间到分、开始晚于结束 → 报出', () => {
+  const ok = { model_id: 'example-model-2031-01-01', answer_started_at: '2031-01-02 10:00', answer_finished_at: '2031-01-02 10:40', thinking_level: '最高档' }
+  assert.deepStrictEqual(V.checkAnswerRecord(ok), [])
+  assert.deepStrictEqual(V.checkAnswerRecord(Object.assign({}, ok, { model_id: '产品未显示' })), [])
+  assert(V.checkAnswerRecord(Object.assign({}, ok, { model_id: '' })).some((x) => /model_id/.test(x)))
+  assert(V.checkAnswerRecord(Object.assign({}, ok, { thinking_level: undefined })).some((x) => /thinking_level/.test(x)))
+  assert(V.checkAnswerRecord(Object.assign({}, ok, { answer_started_at: '2031-01-02T10:00:00Z' })).some((x) => /北京时间/.test(x)))
+  assert(V.checkAnswerRecord(Object.assign({}, ok, { answer_started_at: '2031-01-02 11:00' })).some((x) => /晚于/.test(x)))
+})
+check('记录字段：评分缺 judge_model_id／judged_at／提示词 sha，或模型 ID 是简称 → 报出', () => {
+  const ok = { judge_model_id: 'example-judge-2031-01-01', judged_at: '2031-01-03 09:00', judge_prompt_sha: 'abcdef012345', judge_role: '主评委' }
+  assert.deepStrictEqual(V.checkJudgeRecord(ok), [])
+  assert(V.checkJudgeRecord(Object.assign({}, ok, { judge_model_id: 'sonnet' })).some((x) => /简称/.test(x)))
+  assert(V.checkJudgeRecord(Object.assign({}, ok, { judge_prompt_sha: '' })).length)
+  assert(V.checkJudgeRecord(Object.assign({}, ok, { judge_role: '路人' })).length)
+})
+// 整条导入链：make-paste → 造整卷答卷 → import-paste --strict-import
+check('import-paste --strict-import：字段缺了整批拒收、不落盘；补齐后导入并写 import-log；再导同一份跳过；改了内容再导拒收；-r2 无理由拒收', () => {
+  const E = require('./eval.cjs')
+  const pb = require('./lib/pb.cjs')
+  const runsDir = path.join(TMP, 'runs'), run = 'v05-import', dir = path.join(runsDir, run)
+  E.cmdMakePaste({ run, runsDir, ids: 'S01,S02' })
+  const qs = E.allQuestions()
+  const body = (txt) => ['S01', 'S02'].map((id) => `【${id}】\n${E.templateAnswer(qs.get(id), pb.solve(qs.get(id)))}${txt}`).join('\n') + '\n【全部答完】\n'
+  const ans = path.join(dir, 'paste', 'answers')
+  fs.writeFileSync(path.join(ans, 'A.md'), body(''))
+  const quiet = (fn) => { const l = console.log; console.log = () => {}; try { return fn() } finally { console.log = l } }
+  assert.throws(() => quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true })), /记录字段不全/)
+  assert(!fs.existsSync(path.join(dir, 'answers')), '拒收时不能写一半')
+  fs.writeFileSync(path.join(ans, 'conditions.json'), JSON.stringify({ A: { model_id: 'example-model-1', answer_started_at: '2031-01-02 10:00', answer_finished_at: '2031-01-02 10:40', thinking_level: '最高档' } }))
+  const r = quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true }))
+  assert.strictEqual(r.imported.length, 2)
+  const log = JSON.parse(fs.readFileSync(path.join(dir, 'import-log.json'), 'utf8'))
+  assert(log.length === 2 && log.every((x) => x.importedAt && x.sha))
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, 'answers', 'A', 'S01__r1.json'), 'utf8'))
+  assert.strictEqual(rec.answerRecord.model_id, 'example-model-1')
+  const r2 = quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true }))
+  assert.strictEqual(r2.imported.length, 0)
+  fs.writeFileSync(path.join(ans, 'A.md'), body('\n补一句。'))
+  assert.throws(() => quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true })), /第二份答卷拒收/)
+  fs.writeFileSync(path.join(ans, 'A-r2.md'), body('\n重答。'))
+  assert.throws(() => quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true, codes: 'A-r2' })), /retake-reason/)
+  const r3 = quiet(() => E.cmdImportPaste({ run, runsDir, strictImport: true, codes: 'A-r2', retakeReason: '作答隔离作废' }))
+  assert.strictEqual(r3.imported.length, 2)
+})
+
+// ── 评委提示词 v0.5（模板是假的；真模板私有，不进仓库）──
+const FAKE_TPL = [
+  '# 假评委模板', '', '## 模板正文', '', '```text',
+  '你是评委（假模板）。', '【盘】', '{board_full}', '', '【用户的话】', '{user_turns}', '',
+  '【本卷口径】（卷首）', '{paper_caliber}', '', '【本题评委另知】（本题）', '{judge_note}', '',
+  '【评分点】', '{items}', '', '【待评回答】（共 {answer_count} 份）', '{answers}', '',
+  '8. {direction_rule}', '14. E：{rubric_E}', '{turn2_rule}只输出 JSON：', '{"answers":[{"id":"A","items":[],"fatal_errors":[{"type":"其他","quote":"","basis":""}],"E":3,{direction_json}{turn2_json}"note":""}]}', '',
+  '【评分规则原文】（假）', '', '### 9.1 假规则甲', '', '甲条正文。', '', '### 9.2 假规则乙', '', '乙条正文。', '```', '',
+  '## 规则 8 的三种写法（假）', '', '1. 天时：', '   > 方向：天时不判。', '2. 不偏离：', '   > 方向：声明“{declared}”，程序“{program}”，不偏离。', '3. 偏离：', '   > 方向：声明“{declared}”，程序“{program}”，偏离，只判理由。', '',
+  '## 对接说明', '', '不进提示词。', '',
+].join('\n')
+check('评委模板 v0.5：读 ```text 块和规则 8 三种写法；空的本卷口径、评委另知整节去掉；规则 8 按程序两步判填；漏填占位符报错', () => {
+  const T = V.parseJudgeTemplate(FAKE_TPL)
+  assert(T.tpl.startsWith('你是评委') && T.directionRules.tianshi === '方向：天时不判。' && T.rulesSection.startsWith('【评分规则原文】'))
+  const d1 = V.directionRuleV05(T, { counted: true, declared: '顺', program: '阻', deviates: true })
+  assert(d1.rule === '方向：声明“顺”，程序“阻”，偏离，只判理由。' && /direction_deviation/.test(d1.json))
+  assert.strictEqual(V.directionRuleV05(T, { counted: true, declared: '顺', program: '顺', deviates: false }).json, '')
+  assert.strictEqual(V.directionRuleV05(T, { counted: false }).rule, '方向：天时不判。')
+  const vars = { board_full: 'B', user_turns: 'U', paper_caliber: '', judge_note: '另知一句', items: '1. x', answers: '<answer id="A">\nt\n</answer>', answer_count: 1, rubric_E: 'e', direction_rule: d1.rule, direction_json: d1.json, turn2_rule: '', turn2_json: '' }
+  const out = V.fillJudgeV05(T, vars)
+  assert(!/【本卷口径】/.test(out) && /【本题评委另知】（本题）\n另知一句/.test(out) && /"E":3,"direction_deviation"/.test(out))
+  assert(/\{"answers"/.test(out), 'JSON 示例里的花括号不能被当成占位符')
+  assert.throws(() => V.fillJudgeV05(T, Object.assign({}, vars, { items: undefined })), /没填的占位符：items/)
+  assert.throws(() => V.parseJudgeTemplate('# 空'), /模板正文/)
+})
+check('评委模板 v0.5：前文提到“【评分规则原文】”（如本卷口径标题里）不当成那一节的开头；只有占位符的段不当标准原文', () => {
+  const T = V.parseJudgeTemplate(FAKE_TPL.replace('【本卷口径】（卷首）', '【本卷口径】（卷首；和后面的【评分规则原文】冲突时以规则原文为准）'))
+  assert(T.rulesSection.startsWith('【评分规则原文】（假）'))
+  const std = '### 9.1 假规则甲\n\n甲条正文。\n\n### 9.2 假规则乙\n\n乙条正文。\n'
+  assert(V.rulesSectionCheck(T.rulesSection, std).ok)
+  assert(V.rulesSectionCheck('【评分规则原文】\n\n{paper_caliber}\n\n### 9.1 假规则甲\n\n甲条正文。', std).ok)
+})
+check('评委模板 v0.5：【评分规则原文】按标题切段，每段逐字出现在 STANDARD 里才过；改一个字就停', () => {
+  const T = V.parseJudgeTemplate(FAKE_TPL)
+  const std = '# 假 STANDARD\n\n### 9.1 假规则甲\n\n甲条正文。\n\n### 9.2 假规则乙\n\n乙条正文。\n\n### 9.3 不附的\n\n丙。\n'
+  const ok = V.rulesSectionCheck(T.rulesSection, std)
+  assert(ok.ok && ok.parts === 2, JSON.stringify(ok))
+  const bad = V.rulesSectionCheck(T.rulesSection, std.replace('乙条正文', '乙条正闻'))
+  assert(!bad.ok && /9\.2/.test(bad.problems[0]))
+})
+check('评委提示词 v0.5 接线：练习题造一份答卷，按假模板出提示词，盘面、评分点、答卷、规则 8 都填上，不带裁决口径段', () => {
+  const E = require('./eval.cjs'), pb = require('./lib/pb.cjs')
+  const f = path.join(TMP, 'judge-tpl.md'); fs.writeFileSync(f, FAKE_TPL)
+  process.env.PBB_JUDGE_TPL_V05 = f
+  try {
+    const q0 = E.allQuestions().get('S01'), sol = pb.solve(q0)
+    const q = Object.assign({}, q0, { judgeV05: true, paperCaliber: '卷首一句（假）', judgeNote: null })
+    const ans = { system: 'A', id: 'S01', repeat: 1, text: E.templateAnswer(q0, sol) }
+    const bp = E.batchPromptV05({ id: 'S01', no: 1, of: 1, answers: [ans] }, E.rubricContext(), q, sol, [{ ans, label: 'A', text: ans.text }])
+    assert(/【本卷口径】（卷首）\n卷首一句（假）/.test(bp.prompt) && !/【本题评委另知】/.test(bp.prompt))
+    assert(bp.prompt.includes(E.templateAnswer(q0, sol).slice(0, 20)) && /8\. 方向：/.test(bp.prompt) && !/评分口径补充/.test(bp.prompt))
+    assert(bp.directionProgram.A && bp.judgeTemplate.sha12)
+  } finally { delete process.env.PBB_JUDGE_TPL_V05 }
+})
+check('basis（V13）：type 为“其他”而 basis 空或写不出评分点编号、SKILL 节号的不计；写了的降一般错项；四类读错盘不受影响', () => {
+  assert(V.basisOk('违反评分点 3：……') && V.basisOk('SKILL 3.7 第 2 条') && V.basisOk('n=4') && !V.basisOk('') && !V.basisOk('感觉不对'))
+  assert(V.basisOk('#3') && V.basisOk('违反 A1') && V.basisOk('第 5.1 节第一类') && V.basisOk('§3.10'))
+  assert(!V.basisOk('第 3 爻') && !V.basisOk('扣 2.5 分') && !V.basisOk('九四爻') && !V.basisOk('3.5 分左右'))
+  const RB = require('./lib/rubric.cjs')
+  const q = { judgeV05: true, items: [{ n: 1, points: 10, tier: '基础', text: 'x' }] }
+  const reply = { items: [{ n: 1, hit: false }], fatal_errors: [{ type: '其他', quote: '甲', basis: '' }, { type: '其他', quote: '乙', basis: '评分点 1' }, { type: '体用认反', quote: '丙', basis: '第 5.1 节第一类' }] }
+  const c = RB.checkRubric(reply, q, '甲乙丙')
+  assert(c.basisDropped.length === 1 && c.downgraded.length === 1 && c.fatal.length === 1)
+  const old = RB.checkRubric(reply, Object.assign({}, q, { judgeV05: false }), '甲乙丙')
+  assert(old.basisDropped.length === 0 && old.downgraded.length === 2, '旧卷不受影响')
+})
+check('评委结果导入：缺 3.4 字段、提示词 sha 对不上都拒收；齐了写记录（含 judgeRecord），basis 进 fatalAll', () => {
+  const E = require('./eval.cjs')
+  const runsDir = path.join(TMP, 'runs'), dir = path.join(runsDir, 'v05-import')
+  const ans = JSON.parse(fs.readFileSync(path.join(dir, 'answers', 'A', 'S01__r1.json'), 'utf8'))
+  const reply = { items: [], fatal_errors: [{ type: '其他', quote: 'x', basis: '评分点 2' }], E: 2, note: '' }
+  assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J1', ans, reply, record: {}, requireRecord: true }), /记录字段不合格/)
+  const rec0 = { judge_model_id: 'example-judge-2031', judged_at: '2031-01-03 09:00', judge_prompt_sha: 'abcdef012345', judge_role: '主评委' }
+  assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J1', ans, reply, record: rec0, requireRecord: true }), /对不上/)
+  // 先拿程序算的 sha
+  let sha = null
+  try { E.importJudgeReply({ dir, judgeName: 'J1', ans, reply, record: rec0, requireRecord: true }) } catch (e) { sha = /重算的 ([0-9a-f]{12})/.exec(e.message)[1] }
+  const r = E.importJudgeReply({ dir, judgeName: 'J1', ans, reply, record: Object.assign({}, rec0, { judge_prompt_sha: sha }), requireRecord: true })
+  assert(r.judgeRecord.judge_model_id === 'example-judge-2031' && r.batch.promptSha === sha && fs.existsSync(path.join(dir, 'judge', 'rubric', 'J1', 'A', 'S01__r1.json')))
+  const good = Object.assign({}, rec0, { judge_prompt_sha: sha })
+  // 同一份再导：内容相同 → 记“已导入过”、不重写；内容不同 → 拒收、不覆盖
+  assert(E.importJudgeReply({ dir, judgeName: 'J1', ans, reply, record: good, requireRecord: true }).alreadyImported)
+  assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J1', ans, reply: Object.assign({}, reply, { E: 1 }), record: good, requireRecord: true }), /拒收，不覆盖/)
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'judge', 'rubric', 'J1', 'A', 'S01__r1.json'), 'utf8')).replyJson.E, 2)
+  // 不是 JSON、漏了答卷：不写、不算导入
+  assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J2', ans, reply: '这不是 JSON', record: good, requireRecord: true }), /不是 JSON.*不导入/)
+  assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J2', ans, reply: { answers: [{ id: 'B', items: [] }] }, record: good, requireRecord: true }), /漏了答卷.*不导入/)
+  assert(!fs.existsSync(path.join(dir, 'judge', 'rubric', 'J2')))
+})
+check('冻结检查的“第一份答卷时间”：导入日志和 API 作答（ask 的 time、meta 的 ask 事件）取最早', () => {
+  const E = require('./eval.cjs')
+  const d = path.join(TMP, 'first'); fs.mkdirSync(path.join(d, 'answers', 'X'), { recursive: true })
+  fs.writeFileSync(path.join(d, 'import-log.json'), JSON.stringify([{ importedAt: '2031-02-01T00:00:00Z' }]))
+  assert.strictEqual(E.firstAnswerAt(d), '2031-02-01T00:00:00Z')
+  fs.writeFileSync(path.join(d, 'answers', 'X', 'Q1__r1.json'), JSON.stringify({ system: 'X', id: 'Q1', repeat: 1, provider: 'openai', time: '2031-01-15T00:00:00Z' }))
+  assert.strictEqual(E.firstAnswerAt(d), '2031-01-15T00:00:00Z')
+  fs.writeFileSync(path.join(d, 'meta.json'), JSON.stringify({ events: [{ cmd: 'ask', time: '2031-01-10T00:00:00Z' }] }))
+  assert.strictEqual(E.firstAnswerAt(d), '2031-01-10T00:00:00Z')
+  assert.deepStrictEqual(E.blockOfFrom({ paired_questions: [['Q1', 'Q2']] }), { Q1: 'pair1', Q2: 'pair1' })
+})
+check('leak-check --exam：JSON 考卷要有 id、nums、when；豁免按 题号＋类别 从 leakAllow 认（四位题号也认）', () => {
+  const E = require('./eval.cjs'), D = require('./lib/devset.cjs')
+  const f = path.join(TMP, 'exam-x.json')
+  fs.writeFileSync(f, JSON.stringify([{ id: '9Z01', nums: [1, 2, 3], when: '2031-01-01 10:00', question: '假题' }]))
+  assert.strictEqual(E.leakExamFile(f)[0].id, '9Z01')
+  fs.writeFileSync(f, JSON.stringify([{ id: '9Z02', when: '2031-01-01 10:00' }]))
+  assert.throws(() => E.leakExamFile(f), /9Z02 缺 id、nums 或 when/)
+  assert.throws(() => E.leakExamFile(path.join(TMP, 'nope.json')), /文件不存在/)
+  const rf = path.join(TMP, 'repl.md')
+  fs.writeFileSync(rf, '```json\n' + JSON.stringify({ leakAllow: [{ id: '9Z01', kind: '盘', reason: '假' }] }) + '\n```\n')
+  const old = process.env.PBB_EXAM_REPLACE; process.env.PBB_EXAM_REPLACE = rf
+  try {
+    const allow = D.loadReplacements('/x/DEV-SET.md').leakAllow
+    const hits = D.leakScan([{ id: '9Z01', nums: [1, 2, 3], when: '2031-01-01 10:00', ben: '假卦甲', mv: '九五' }], [{ where: 'p.md', text: '假卦甲 九五 上 1、下 2、动 3' }])
+    const ok = hits.filter((h) => allow.find((a) => a.id === h.id && a.kind === h.kind))
+    assert(ok.length === 1 && ok[0].kind === '盘' && hits.some((h) => h.kind === '报数' && !ok.includes(h)))
+  } finally { if (old) process.env.PBB_EXAM_REPLACE = old; else delete process.env.PBB_EXAM_REPLACE }
+})
+check('judge-tpl-check 缺参数：给一句清楚的报错', () => {
+  const E = require('./eval.cjs')
+  const a = process.env.PBB_JUDGE_TPL_V05, b = process.env.PBB_STANDARD_V05
+  delete process.env.PBB_JUDGE_TPL_V05; delete process.env.PBB_STANDARD_V05
+  try {
+    assert.throws(() => E.cmdV05({ _: ['v05', 'judge-tpl-check'] }), /要给评委模板：--judge-tpl/)
+    process.env.PBB_JUDGE_TPL_V05 = '/nonexistent/tpl.md'
+    assert.throws(() => E.cmdV05({ _: ['v05', 'judge-tpl-check'] }), /要给冻结的 STANDARD：--standard-v05/)
+    process.env.PBB_STANDARD_V05 = '/nonexistent/std.md'
+    assert.throws(() => E.cmdV05({ _: ['v05', 'judge-tpl-check'] }), /文件不存在/)
+  } finally { if (a) process.env.PBB_JUDGE_TPL_V05 = a; else delete process.env.PBB_JUDGE_TPL_V05; if (b) process.env.PBB_STANDARD_V05 = b; else delete process.env.PBB_STANDARD_V05 }
+})
+check('出报告：复核与双评接进主分，改全量双评的模型自动取两位评委平均；复核表、锚点表能出', () => {
+  const E = require('./eval.cjs')
+  const rows = []
+  for (const [m, mu] of [['A', 70], ['B', 50]]) for (let i = 1; i <= 30; i++) {
+    const t1 = mu + (i % 7), t2 = m === 'B' ? t1 - 10 : t1
+    const items1 = [{ n: 1, hit: true }, { n: 2, hit: i % 2 === 0 }], items2 = m === 'B' ? [{ n: 1, hit: false }, { n: 2, hit: i % 2 !== 0 }] : items1
+    rows.push({ system: m, id: `Z${i}`, repeat: 1, progMisread: false, declPass: true, byJudge: { J1: { ok: true, total: t1 }, J2: i <= 10 ? { ok: true, total: t2 } : undefined }, checks: { J1: { items: items1, fatal: [] }, J2: i <= 10 ? { items: items2, fatal: [] } : undefined } })
+  }
+  const jt = E.judgedTable(rows, 'J1', 'J2')
+  assert(Object.keys(jt.A).length === 30 && jt.A.Z1.review && !jt.A.Z20.review)
+  const rv = Object.assign(V.reviewMetrics(jt, { resamples: 200 }), { main: 'J1', review: 'J2' })
+  assert.deepStrictEqual(rv.fullDoubleJudging, ['B'])
+  // B 改全量双评、Z11 起没有复核分：和 mainScores 同一口径，报错停下，不悄悄丢题
+  assert.throws(() => V.mainScores(jt, rv.fullDoubleJudging), /B 已改全量双评，但 Z\d+ 还没有复核评委的分/)
+  rv.scores = V.mainScores(E.judgedTable(rows.filter((r) => r.system === 'A' || +r.id.slice(1) <= 10), 'J1', 'J2'), rv.fullDoubleJudging)
+  // B 改全量双评但只复核了 10 题：其余题没有第二位评委的分，主分那题记空（要补评）
+  const T = { version: 'v0.5', primary_family: { comparisons: ['A-B'], k: 1 }, interval: { resamples: 200, seed: 1 } }
+  const t = E.thresholdsAnalysis(T, rows.filter((r) => r.system === 'A' || +r.id.slice(1) <= 10), ['J1', 'J2'], { review05: rv, gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
+  const lvB = t.levels.find((x) => x.system === 'B'), lvA = t.levels.find((x) => x.system === 'A')
+  const avgB = rows.filter((r) => r.system === 'B' && +r.id.slice(1) <= 10).reduce((a, r) => a + (r.byJudge.J1.total + r.byJudge.J2.total) / 2, 0) / 10
+  assert(Math.abs(lvB.main05 - avgB) < 1e-9 && Math.abs(lvA.main05 - lvA['main:J1']) < 1e-9)
+  assert(/改全量双评/.test(E.review05Lines(rv).join('\n')))
+  const d = path.join(TMP, 'anc'); fs.mkdirSync(path.join(d, 'anchors'), { recursive: true })
+  fs.writeFileSync(path.join(d, 'anchors', 'G.json'), JSON.stringify(V.anchorCheck({ k: { 1: true } }, { k: { 1: false } }, { model: 'G' })))
+  assert(E.readAnchors(d)[0].action === '停止上榜，报维护者')
+})
+
+// ── 冻结检查（5.3）──
+check('冻结检查：thresholds.json 的 git 提交时间早于第一份答卷导入 → 过；晚于、有未提交改动、哈希不符 → 不过', () => {
+  const repo = path.join(TMP, 'frz'); fs.mkdirSync(repo)
+  const g = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { GIT_AUTHOR_DATE: '2031-01-01T08:00:00+08:00', GIT_COMMITTER_DATE: '2031-01-01T08:00:00+08:00', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' }) })
+  g('init', '-q')
+  const f = path.join(repo, 'thresholds.json')
+  fs.writeFileSync(f, '{"version":"v0.5"}\n'); g('add', 'thresholds.json'); g('commit', '-qm', 'freeze')
+  const sha = V.sha256(fs.readFileSync(f))
+  assert(V.freezeCheck({ thresholdsFile: f, firstImportAt: '2031-01-02T00:00:00Z', expectedSha: sha }).ok)
+  const late = V.freezeCheck({ thresholdsFile: f, firstImportAt: '2030-12-31T23:00:00Z' })
+  assert(!late.ok && /不早于/.test(late.problems.join()))
+  assert(!V.freezeCheck({ thresholdsFile: f, firstImportAt: '2031-01-02T00:00:00Z', expectedSha: 'f'.repeat(64) }).ok)
+  assert(!V.freezeCheck({ thresholdsFile: f, firstImportAt: null }).ok)
+  // 改了文件不提交：哪怕时间先后对，也不过（不看文件修改时间）
+  fs.writeFileSync(f, '{"version":"v0.5","x":1}\n')
+  const dirty = V.freezeCheck({ thresholdsFile: f, firstImportAt: '2031-01-02T00:00:00Z' })
+  assert(!dirty.ok && /未提交/.test(dirty.problems.join()))
+  // FREEZE.md 哈希逐个核
+  const fz = path.join(repo, 'FREEZE.md')
+  fs.writeFileSync(fz, `| \`thresholds.json\` | ${sha} |\n`)
+  assert(!V.freezeHashes(fz).ok)
+  fs.writeFileSync(f, '{"version":"v0.5"}\n')
+  assert(V.freezeHashes(fz).ok)
+  assert.strictEqual(V.firstImport([{ importedAt: '2031-01-03T00:00:00Z' }, { importedAt: '2031-01-02T00:00:00Z' }]), '2031-01-02T00:00:00Z')
+})
+check('出报告接线：thresholds 版本 v0.5 时按 git 时间核，晚于第一份答卷就拒绝出榜', () => {
+  const E = require('./eval.cjs')
+  assert.throws(() => E.thresholdsAnalysis({ primary_family: { comparisons: ['a-b'], k: 1 }, interval: { resamples: 10, seed: 1 } }, [], [], { gitFreeze: { ok: false, problems: ['提交时间 x 不早于第一份答卷的导入时间 y'] } }), /拒绝出榜/)
+})
+// ── 评分点文件头 PB commit ──
+check('评分点文件头 PB commit：一致过；没写、不一致都报出', () => {
+  const d = path.join(TMP, 'rub'); fs.mkdirSync(d)
+  const a = path.join(d, 'a.md'), b = path.join(d, 'b.md'), c = path.join(d, 'c.md')
+  fs.writeFileSync(a, '# 评分点（假）\nPB commit: `1234567abc`\n')
+  fs.writeFileSync(b, '# 评分点（假）\n\nPB commit：1234567\n')
+  fs.writeFileSync(c, '# 评分点（假）\n没写\n')
+  assert(V.rubricCommitCheck([a, b], '1234567abcdef0123456789').ok)
+  const r = V.rubricCommitCheck([a, c], '1234567abcdef')
+  assert(!r.ok && /c\.md 文件头没写/.test(r.problems.join()))
+  assert(!V.rubricCommitCheck([a], 'fffffff00000').ok)
+})
+// ── 结构指纹（5.2）──
+check('结构指纹：五项全同拒用、四项同警告、三项不提；示例盘从盘面原文读得出五项', () => {
+  const fp = { ti: '离', yong: '兑', hu: '天风姤', bian: '泽天夬', month: '丑' }
+  const r = V.fingerprintDedup([{ id: 'N1', src: 'new', fp }, { id: 'N2', src: 'new', fp: Object.assign({}, fp, { month: '寅' }) }, { id: 'N3', src: 'new', fp: Object.assign({}, fp, { month: '寅', ti: '坎' }) }], [{ id: 'R1', src: 'dev', fp }])
+  assert(!r.ok && r.reject.length === 1 && r.reject[0].id === 'N1')
+  assert(r.warn.length === 1 && r.warn[0].id === 'N2' && r.warn[0].differ === 'month')
+  const board = '起卦：2031-01-01 10:00（年庚戌 月戊子 日甲子 时己巳）\n本卦：x\n互卦：天风姤（上互乾 下互巽）from_bian=false\n变卦：泽天夬（上兑 下乾）\n体：下卦离（火）  用：上卦兑（金）'
+  assert.deepStrictEqual(V.fingerprintFromBoard(board), { ti: '离', yong: '兑', hu: '天风姤', bian: '泽天夬', month: '子' })
+  const boards = require('./lib/pb.cjs').boards().boards
+  const s = boards[0]
+  const f = V.structFingerprint({ truth: s.truth, ganzhi: s.ganzhi })
+  assert(V.FP_KEYS.every((k) => f[k]))
+})
+
+// ── 比较族（7.2）、分档（7.4）──
+const mkScores = (mus, nq = 60, seed = 7, sd = 12) => {
+  const ST = require('../../core/stats.cjs'), r = ST.rng(seed)
+  const g = () => { let u = 0, v = 0; while (!u) u = r(); while (!v) v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) }
+  const base = Array.from({ length: nq }, () => 50 + 10 * g())
+  return Object.fromEntries(Object.entries(mus).map(([m, mu]) => [m, Object.fromEntries(base.map((b, i) => [`Q${i + 1}`, b + mu + sd * g()]))]))
+}
+check('比较族：首批 k＝C(n,2)；后加一个模型自成一族，只和已上榜的比，k＝已上榜数；同一天一批 m 个，批内也两两比、同一族，k＝m×已上榜数＋m(m−1)/2；旧族结论进 ledger 后不重算', () => {
+  const plan = V.planFamilies({ firstBatch: ['A', 'B', 'C', 'D'], additions: [{ models: ['E'] }, { name: '第二批', models: ['F', 'G'] }, { name: '第三批', models: ['H', 'I', 'J'] }] })
+  // 4 个首批：6；E 对 4 个：4；F、G 对 5 个＋批内 1：11；H、I、J 对 7 个＋批内 3：24
+  assert.deepStrictEqual(plan.map((f) => f.k), [6, 4, 2 * 5 + 1, 3 * 7 + 3])
+  assert(plan[1].pairs.every(([a]) => a === 'E') && plan[2].pairs.some(([a, b]) => a === 'F' && b === 'G'))
+  assert(plan[3].pairs.filter(([a, b]) => 'HIJ'.includes(a) && 'HIJ'.includes(b)).length === 3 && plan.every((f) => f.k === f.pairs.length))
+  assert.strictEqual(V.planFamilies({ firstBatch: ['A', 'B'], additions: [{ models: ['F', 'G'] }], withinBatch: false })[1].k, 4)
+  const perQ = mkScores({ A: 20, B: 0, C: 0, D: -20, E: 0, F: 0, G: 0 })
+  const r1 = V.runFamilies(plan.slice(0, 1), { perQ, resamples: 400, seed: 1, mmd: 5 })
+  // 后来数据变了：旧族不重算，措辞照旧
+  const perQ2 = mkScores({ A: 0, B: 0, C: 0, D: 0, E: 0, F: 0, G: 0 }, 60, 99)
+  const r2 = V.runFamilies(plan, { perQ: perQ2, resamples: 400, seed: 1, mmd: 5, ledger: r1.ledger })
+  assert(r2.families[0].frozen && JSON.stringify(r2.families[0].res) === JSON.stringify(r1.families[0].res))
+  assert.strictEqual(r2.families[1].res.length, 4)
+})
+check('比较：Holm 用族内 k；差 20 分判“有分差，量级达标”，差 0 判“分不开”；配对题整块重抽能跑', () => {
+  const perQ = mkScores({ A: 20, B: 0, C: 0 })
+  const blockOf = { Q1: 'p1', Q2: 'p1', Q3: 'p2', Q4: 'p2' }
+  const f = V.compareFamily({ name: 'x', pairs: [['A', 'B'], ['B', 'C']], k: 2, perQ, blockOf, resamples: 1000, seed: 3, mmd: 5 })
+  assert.strictEqual(f.res[0].verdict, V.WORDING.big)
+  assert.strictEqual(f.res[1].verdict, V.WORDING.none)
+  assert(f.res.every((x) => x.level >= 0.95 && x.level <= 0.975 + 1e-9))
+  // 缺数据的比较也占 k 的名额
+  const g = V.compareFamily({ name: 'y', pairs: [['A', 'B']], k: 3, perQ, resamples: 300, seed: 3 })
+  assert(g.res[0].pHolm >= g.res[0].p * 3 - 1e-9 || g.res[0].pHolm === 1)
+  // 判“有分差”同时要 Holm 校正后 p < 0.05：随机几十族里，凡不是“分不开”的，pHolm 都 < 0.05
+  for (let s = 1; s <= 30; s++) {
+    const pq = mkScores({ A: 4, B: 0, C: 2 }, 60, 100 + s, 18)
+    const fam = V.compareFamily({ name: 'z', pairs: [['A', 'B'], ['A', 'C'], ['B', 'C']], perQ: pq, resamples: 300, seed: s })
+    for (const x of fam.res) if (x.verdict !== V.WORDING.none) assert(x.pHolm < 0.05, JSON.stringify(x))
+  }
+  // 不校正时两族同一水平（复核第 4 项用）
+  const nc = V.compareFamily({ name: 'n', pairs: [['A', 'B'], ['B', 'C']], perQ, resamples: 300, seed: 3, correct: false })
+  assert(nc.res.every((x) => x.level === 0.95 && x.pHolm === x.p))
+  assert.strictEqual(V.verdictOf(1, 4, 5), V.WORDING.small)
+  assert.strictEqual(V.verdictOf(-9, -6, 5), V.WORDING.big)
+  assert.strictEqual(V.verdictOf(-1, 4, 5), V.WORDING.none)
+})
+check('分档：与当前档任一成员分不开就并入，与所有成员都分得开才开新档；没比过的按分不开并列出', () => {
+  const fam = [{ res: [
+    { a: 'A', b: 'B', verdict: V.WORDING.none }, { a: 'A', b: 'C', verdict: V.WORDING.big }, { a: 'B', b: 'C', verdict: V.WORDING.none },
+    { a: 'A', b: 'D', verdict: V.WORDING.big }, { a: 'B', b: 'D', verdict: V.WORDING.small }, { a: 'C', b: 'D', verdict: V.WORDING.small },
+  ] }]
+  const t = V.tiers({ A: 80, B: 75, C: 70, D: 50, E: 40 }, fam)
+  assert.deepStrictEqual(t.tiers.map((x) => x.members.map((m) => m.model)), [['A', 'B', 'C'], ['D', 'E']])
+  assert(t.tiers[0].note === '档内分不开' && t.notCompared.includes('E–D'))
+})
+
+// ── 复核与双评（6.1）──
+const judgedFake = ({ flipModel, offset = 0 } = {}) => {
+  const ST = require('../../core/stats.cjs'), r = ST.rng(5)
+  const out = {}
+  for (const [m, mu] of Object.entries({ A: 70, B: 50, C: 49 })) {
+    out[m] = {}
+    for (let i = 1; i <= 60; i++) {
+      const items = Object.fromEntries(Array.from({ length: 8 }, (_, k) => [String(k + 1), r() < mu / 100]))
+      const total = mu + 20 * (r() - 0.5)
+      const reviewed = i <= 20
+      const rItems = Object.assign({}, items)
+      if (m === flipModel) for (const k of Object.keys(rItems)) if (r() < 0.3) rItems[k] = !rItems[k]
+      out[m][`Q${i}`] = { main: { total, items }, review: reviewed ? { total: total - (m === flipModel ? offset : 0) + (r() - 0.5), items: rItems } : undefined }
+    }
+  }
+  return out
+}
+check('复核抽样：按种子抽题、配对题整块、所有模型同一批，每个模型 ≥20%；同种子同结果', () => {
+  const qs = Array.from({ length: 60 }, (_, i) => `Q${i + 1}`)
+  const s1 = V.sampleReview({ questions: qs, blockOf: { Q1: 'p', Q2: 'p' }, rate: 0.2, seed: 11 })
+  assert(s1.length >= 12 && (s1.includes('Q1') === s1.includes('Q2')))
+  assert.deepStrictEqual(s1, V.sampleReview({ questions: qs, blockOf: { Q1: 'p', Q2: 'p' }, rate: 0.2, seed: 11 }))
+})
+check('复核四项指标：一致的模型过；一致率低、分差大的模型自动标“改全量双评”；改了的按两位评委平均', () => {
+  const good = V.reviewMetrics(judgedFake(), { resamples: 300 })
+  assert(good.models.A.pass && good.models.A.reviewed === 20 && good.models.A.agreement.point === 1 && good.fullDoubleJudging.length === 0, JSON.stringify(good.models.A.fails))
+  assert(['agreement', 'kappa', 'meanDiff', 'flips'].every((k) => k in good.models.B))
+  const bad = V.reviewMetrics(judgedFake({ flipModel: 'B', offset: 8 }), { resamples: 300 })
+  assert(bad.models.B.fullDoubleJudging && bad.fullDoubleJudging.includes('B') && bad.models.B.fails.length >= 2, JSON.stringify(bad.models.B.fails))
+  const j = { A: { Q1: { main: { total: 60 }, review: { total: 50 } } } }
+  assert.strictEqual(V.mainScores(j, ['A']).A.Q1, 55)
+  assert.strictEqual(V.mainScores(j, []).A.Q1, 60)
+  assert.throws(() => V.mainScores({ A: { Q2: { main: { total: 1 } } } }, ['A']), /还没有复核/)
+})
+check('复核第 4 项：复核子集上主评委、复核评委的两两结论翻转 → 标出', () => {
+  const j = {}
+  for (const [m, mu] of [['A', 80], ['B', 40]]) { j[m] = {}; for (let i = 1; i <= 30; i++) j[m][`Q${i}`] = { main: { total: mu + (i % 5), items: { 1: true } }, review: { total: 40 + (m === 'A' ? i % 7 : (i * 3) % 7), items: { 1: true } } } }
+  const r = V.reviewMetrics(j, { resamples: 300 })
+  assert.strictEqual(r.flipLevel, 0.95)
+  assert(r.flips.length === 1 && r.models.A.fails.some((x) => /翻转/.test(x)) && r.models.B.fullDoubleJudging)
+})
+
+// ── 锚点重评（5.3）──
+check('锚点：按模型分层抽 30 份、同种子同结果；重评一致率 ≥95% 可以上榜，低于门槛或缺份就停止上榜', () => {
+  const answers = []
+  for (const m of ['A', 'B', 'C', 'D', 'E', 'F']) for (let i = 1; i <= 60; i++) answers.push({ system: m, id: `Q${i}`, repeat: 1 })
+  const s = V.sampleAnchors({ answers, n: 30, seed: 4 })
+  assert.strictEqual(s.length, 30)
+  assert(['A', 'B', 'C', 'D', 'E', 'F'].every((m) => s.filter((x) => x.system === m).length === 5))
+  assert.deepStrictEqual(s, V.sampleAnchors({ answers, n: 30, seed: 4 }))
+  const first = Object.fromEntries(s.map((x) => [`${x.system}/${x.id}#1`, { 1: true, 2: false, 3: true, 4: true, 5: false }]))
+  const same = JSON.parse(JSON.stringify(first))
+  assert(V.anchorCheck(first, same).ok)
+  const off = JSON.parse(JSON.stringify(first)); Object.values(off).slice(0, 10).forEach((x) => { x[1] = false })
+  const r = V.anchorCheck(first, off, { model: 'G' })
+  assert(!r.ok && r.agreement < 0.95 && /停止上榜/.test(r.action))
+  const miss = JSON.parse(JSON.stringify(first)); delete miss[Object.keys(miss)[0]]
+  assert(!V.anchorCheck(first, miss).ok)
+})
+
+// ── 作答隔离核对（3.2、附录 B：claude -p --tools "" stream-json）──
+const MODEL = 'example-model-2031-01-01'
+const init = (over = {}) => JSON.stringify(Object.assign({ type: 'system', subtype: 'init', session_id: 's', cwd: '/x', model: MODEL, apiKeySource: 'none', tools: [], mcp_servers: [], plugins: [], skills: [], slash_commands: [] }, over))
+const say = (t) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: t }] } })
+const ev = (name, input) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '…' }, { type: 'tool_use', id: 't', name, input }] } })
+const done = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '…' })
+const clean = [init(), say('答卷'), done].join('\n')
+check('作答隔离：工具全关，干净转录过；出现任何 tool_use（连读卷面也算）、Skill、Bash 都判越界', () => {
+  assert(V.isolationCheck(clean, { expectedModel: MODEL }).ok, JSON.stringify(V.isolationCheck(clean, { expectedModel: MODEL }).issues))
+  assert.strictEqual(V.ALLOWED_TOOLS.size, 0)
+  for (const [n, inp] of [['Read', { file_path: '/paper/paper.md' }], ['Skill', { skill: 'x' }], ['Bash', { command: 'ls' }], ['WebSearch', { query: 'x' }]]) {
+    const r = V.isolationCheck([init(), ev(n, inp), done].join('\n'), { expectedModel: MODEL })
+    assert(!r.ok && r.toolCalls === 1 && r.issues.some((x) => x.line === 2), n)
+  }
+  assert(/工具应全关/.test(V.isolationCheck([init(), ev('Read', { file_path: '/p' })].join('\n'), { expectedModel: MODEL }).issues[0].kind))
+  assert(!V.isolationCheck(clean + '\nnot json', { expectedModel: MODEL }).ok)
+})
+check('作答隔离：init 的 tools、mcp_servers、plugins、skills 任一不空，或缺字段，或 apiKeySource 不是 none，都判不合格', () => {
+  const k = (o) => V.isolationCheck([init(o), say('答'), done].join('\n'), { expectedModel: MODEL }).issues.map((x) => x.kind).join('｜')
+  assert(/init 的 tools 不为空/.test(k({ tools: ['Read'] })))
+  assert(/init 的 mcp_servers 不为空/.test(k({ mcp_servers: [{ name: 'x', status: 'connected' }] })))
+  assert(/init 的 plugins 不为空/.test(k({ plugins: [{ name: 'p' }] })))
+  assert(/init 的 skills 不为空/.test(k({ skills: ['s'] })))
+  assert(/init 缺 skills 字段/.test(k({ skills: undefined })))
+  assert(/apiKeySource 不是 none/.test(k({ apiKeySource: 'ANTHROPIC_API_KEY' })))
+})
+check('作答隔离：init 的 model 必须等于登记的完整模型 ID；没给登记 ID、缺 init 事件都判不合格', () => {
+  assert(/model 和登记的不一致/.test(V.isolationCheck([init({ model: 'example-model' }), say('答')].join('\n'), { expectedModel: MODEL }).issues.map((x) => x.kind).join()))
+  assert(/没给登记的完整模型 ID/.test(V.isolationCheck(clean, {}).issues.map((x) => x.kind).join()))
+  assert(/缺 init 事件/.test(V.isolationCheck([say('答'), done].join('\n'), { expectedModel: MODEL }).issues.map((x) => x.kind).join()))
+})
+check('作答隔离：空转录、只有空行、事件结构不认识、工具调用放在别处（data.content、嵌套）都判不合格；所有位置都扫', () => {
+  const kinds = (t) => V.isolationCheck(t, { expectedModel: MODEL }).issues.map((x) => x.kind)
+  assert(kinds('').includes('转录是空的'))
+  assert(kinds('\n\n  \n').includes('转录是空的'))
+  assert(kinds([init(), JSON.stringify({ foo: 1 })].join('\n')).includes('事件结构不认识'))
+  const hidden = JSON.stringify({ type: 'progress', data: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/p' } }] } })
+  const r = V.isolationCheck([init(), hidden].join('\n'), { expectedModel: MODEL })
+  assert(!r.ok && r.issues.some((x) => /不认识的位置（data\.content\[0\]）/.test(x.kind)), JSON.stringify(r.issues))
+  const hidden2 = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [] }, toolUseResult: { nested: { type: 'tool_use', name: 'Read', input: { file_path: '/elsewhere/x.md' } } } })
+  assert(!V.isolationCheck([init(), hidden2].join('\n'), { expectedModel: MODEL }).ok)
+  const streamed = JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Bash', input: {} } } })
+  assert(!V.isolationCheck([init(), streamed].join('\n'), { expectedModel: MODEL }).ok)
+})
+check('作答隔离 CLI：v05 isolation-check 每份转录一行写 isolation-check.json；<名>.model 单列登记模型；越界、模型不符被列进 flagged', () => {
+  const E = require('./eval.cjs')
+  const t = path.join(TMP, 'transcripts'); fs.mkdirSync(t)
+  fs.writeFileSync(path.join(t, 'B-p1.jsonl'), clean + '\n')
+  fs.writeFileSync(path.join(t, 'C-p1.jsonl'), [init(), ev('Read', { file_path: '/p' }), done].join('\n') + '\n')
+  fs.writeFileSync(path.join(t, 'D-p1.jsonl'), clean + '\n')
+  fs.writeFileSync(path.join(t, 'D-p1.model'), 'example-other-2031\n')
+  const runsDir = path.join(TMP, 'runs')
+  const l = console.log; console.log = () => {}
+  let r
+  try { r = E.cmdV05({ _: ['v05', 'isolation-check'], transcripts: t, model: MODEL, run: 'v05-iso', runsDir }) } finally { console.log = l }
+  process.exitCode = 0
+  assert.deepStrictEqual(r.flagged, ['C-p1.jsonl', 'D-p1.jsonl'])
+  const f = JSON.parse(fs.readFileSync(path.join(runsDir, 'v05-iso', 'isolation-check.json'), 'utf8'))
+  assert(f.rows.length === 3 && f.rows.find((x) => x.transcript === 'D-p1.jsonl').model === 'example-other-2031')
+})
+
+// ── 准确分（第 9 节、附录 C3）──
+check('准确分：应期窗口含实际日为中、超过 3 天或格式不合不中；成不成对结果表；基准（3 天内、多数结果）；题类开关和“参考”字段可配', () => {
+  const results = { K1: { castDate: '2031-01-01', timing: '2031-01-02', outcome: '成' }, K2: { castDate: '2031-02-01', timing: '2031-02-10', outcome: '不成' }, K3: { castDate: '2031-03-01', timing: '2031-03-01', should: '是' } }
+  const answers = { M: { K1: { timing: { from: '2031-01-01', to: '2031-01-03' }, outcome: '成' }, K2: { timing: { from: '2031-02-05', to: '2031-02-11' }, outcome: '成' }, K3: { timing: '看情况', should: '是' } } }
+  const r = V.scoreAccuracy(answers, results)
+  assert.deepStrictEqual(r.kinds, ['timing', 'outcome'])  // 默认不考“该不该做”（C3）
+  const t = r.models.M.timing
+  assert(t.n === 3 && t.hit === 1 && t.baseline === 2 && t.diff === -1 && t.reference === true && t.rankable === false)
+  assert(/超过 3 天/.test(t.detail.find((x) => x.id === 'K2').why) && t.detail.find((x) => x.id === 'K3').why === '格式不合')
+  const o = r.models.M.outcome
+  assert(o.n === 2 && o.hit === 1 && o.reference === true)  // 卦例 < 30：参考
+  const r2 = V.scoreAccuracy(answers, results, { kinds: { should: true }, reference: { timing: false }, referenceBelow: 1 })
+  assert(r2.kinds.includes('should') && r2.models.M.should.hit === 1 && r2.models.M.timing.reference === false && r2.models.M.timing.rankable === true)
+})
+
+// ── 模拟检验（7.6）──
+check(`模拟检验：${process.env.PBB_SIM_FULL ? '1000 组按判据断言' : '200 组只核能跑、比例在 0–1（PBB_SIM_FULL=1 跑满）'}`, () => {
+  const full = !!process.env.PBB_SIM_FULL
+  const s = V.simulate({ groups: full ? 1000 : 200, resamples: full ? 999 : 299 })
+  out.push(`    覆盖率 ${(100 * s.coverage).toFixed(1)}%，整族误判率 ${(100 * s.familywiseError).toFixed(1)}%（${s.groups} 组，k=${s.k}，SD ${s.sd}）`)
+  assert(s.coverage > 0 && s.coverage <= 1 && s.familywiseError >= 0 && s.familywiseError <= 1)
+  if (full) { assert(s.pass.coverage && s.pass.familywise, JSON.stringify(s)); assert(s.groups === 1000 && s.familywiseError <= 0.05, `整族误判 ${s.familywiseError} > 5%`) }
+})
+
+fs.rmSync(TMP, { recursive: true, force: true })
+console.log(out.join('\n'))
+console.log(`\nv0.5 自测：${passed} 通过，${failed} 失败。`)
+if (failed) process.exitCode = 1

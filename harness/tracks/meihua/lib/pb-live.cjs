@@ -15,6 +15,7 @@ const castCode = require(path.join(U, 'cast-code.js'))
 const div = require(path.join(U, 'divination.js'))
 const { scoreMeihua, relation, stateOf, TRIGRAM_ELEMENT } = require(path.join(U, 'meihua-score.js'))
 const YAO_SCORES = require(path.join(U, 'yao-score-data.js'))
+const { yingqiLimit } = require('./v05.cjs')
 
 const DIRS = { 大顺: '顺', 顺: '顺', 平: '平', 滞: '阻', 蹇: '阻' }
 const GRADE_LINES = [4.2, 3.2, 2.0, 1.0]
@@ -56,6 +57,7 @@ function solve(q) {
   if (sc.grade !== c.grade) throw new Error(`${q.id} 重算档次 ${sc.grade} 与 PB ${c.grade} 不一致`)
   // 应期候选（按日）：days[0].key 是峰值那天，不一定是段首；段的起止按显示文字“9.25–9.27”解析，年份取峰值日的年份推
   const yq = c.yingqi
+  const limit = yingqiLimit(q.id, { ganzhiText: r.ganzhiText, timestamp: r.timestamp, upper: ben.upperName, lower: ben.lowerName, centerText: yq && yq.centerText })
   const cands = (yq ? yq.picks : []).map((p) => {
     const d = p.days[0]
     const ky = +d.key.slice(0, 4), km = +d.key.slice(5, 7)
@@ -67,7 +69,9 @@ function solve(q) {
     const end = iso(last[0], last[1], last[0] < md[0][0] ? y0 + 1 : y0)
     if (end < start || addDays(start, d.gzs.length - 1) !== end) throw new Error(`${q.id} 应期段解析不一致：${d.date}`)
     return { start, end, text: d.date, gzs: d.gzs, pct: p.pctText, rank: p.rank }
-  }).sort((a, b) => (a.start < b.start ? -1 : 1))
+  // PB 73b1ec5 起（卦数作“N 日内”期限）：候选按 PB 名次排，第一名是分数最高的段，不一定最早（PLAN 4.6）；
+  // 旧算法（标题“约 N 天后，X 月 X 日前后”）照旧按日期排，重现旧批次的盘面逐字不变
+  }).sort(limit ? (a, b) => a.rank - b.rank : (a, b) => (a.start < b.start ? -1 : 1))
   const season = {}
   ;['年', '月', '日', '时'].forEach((k, i) => { season[['year', 'month', 'day', 'hour'][i]] = stateOf(ling[k], tiEl) })
   const truth = {
@@ -100,7 +104,7 @@ function solve(q) {
       yaoWords: c.yao ? c.yao.words : '',
       stages: c.stages.map((s) => ({ label: s.label, score: s.scoreText, rel: s.rel })),
       score: c.score, unrounded, text: c.text,
-      yingqi: { center: yq ? yq.centerText : '', lane: yq ? yq.lane : '', cands },
+      yingqi: Object.assign({ center: yq ? yq.centerText : '', lane: yq ? yq.lane : '', cands }, limit ? { limit } : {}),
       boardTrigrams: Array.from(new Set([ben.upperName, ben.lowerName, hu.upperName, hu.lowerName, bian.upperName, bian.lowerName])),
       boardHexNames: [ben.name, hu.name, bian.name],
     },
@@ -125,4 +129,4 @@ function lineDistance(score) {
   return Math.min(...GRADE_LINES.map((g) => Math.abs(score - g)))
 }
 
-module.exports = { solve, hexNames, lineDistance, DIRS, TRIGRAM_ELEMENT, REPO, GRADE_LINES, castCode }
+module.exports = { solve, yingqiLimit, hexNames, lineDistance, DIRS, TRIGRAM_ELEMENT, REPO, GRADE_LINES, castCode }
