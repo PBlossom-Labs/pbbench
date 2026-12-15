@@ -86,6 +86,8 @@ FILES.EXAM_RUBRIC_PAPERS = !!process.env.PBB_EXAM_RUBRIC && (FILES.EXAM_RUBRICS.
 FILES.EXAM_RUBRIC = FILES.EXAM_RUBRICS[0]
 const hasExamRubric = () => FILES.EXAM_RUBRICS.length > 0 && FILES.EXAM_RUBRICS.every((f) => fs.existsSync(f))
 const examRubricNames = () => FILES.EXAM_RUBRICS.map((f) => path.basename(f)).join('、')
+// 分卷模式（v0.3 起）的卷面版本：评分点文件卷首或路径里的版本号（如 …/v0.3/rubric），取不到才用程序版本 PBB_VERSION
+const examPaperVersion = () => (FILES.EXAM_RUBRIC_PAPERS && (examFileVersion(FILES.EXAM_RUBRIC) || ((VER_TOKEN.exec(String(process.env.PBB_EXAM_RUBRIC || '')) || [])[1]))) || PBB_VERSION
 
 function parseArgs(argv) {
   const o = { _: [] }
@@ -1256,7 +1258,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
   const tpl = RB.templateFrom(fs.readFileSync(FILES.STANDARD, 'utf8'))
   const rankBy = (f) => systems.filter((s) => typeof f(s) === 'number').sort((a, b) => f(b) - f(a))
   const result = {
-    set, version: set === 'exam' ? `${PBB_VERSION}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
+    set, paperMode: !!(FILES.EXAM_RUBRIC_PAPERS && set === 'exam'), version: set === 'exam' ? `${examPaperVersion()}；考试题，排名用` : `${PBB_VERSION}；练习题，不对外排名`, judges, promptSource: Object.entries(promptSources).map(([k, v]) => `${k}（评委 ${Array.from(v).sort().join('、')}）`).join('；') || '（还没有评委文件）', currentPrompt: tpl.source, pilotWarnings: set === 'exam' ? examRubric().warnings : pilotSet().warnings,
     quoteCheck: { voided, overLong, notJudged, voidedList, relaxed, relaxedList, truncVoided, truncList },
     tierShare: (() => { const ps = set === 'exam' ? examRubric().questions : pilotSet().questions, tot = ps.reduce((a, q) => a + q.posTotal, 0); return tot ? Object.fromEntries(TIERS_ORDER.map((t) => [t, ps.reduce((a, q) => a + q.tierTotals[t], 0) / tot])) : null })(),
     pairwise8, comparePick, comparePicks, thresholds, negDeduped: FILES.EXAM_RUBRIC_PAPERS ? dedupList : undefined, ranks, repeatSD, twoLevel, adjud, probOverturned, seasonDowngraded, nameMasked, multiDecl, detect, detectPooled, info, selfPrefAdj, templateCheck, overturned, confirmed,
@@ -1276,7 +1278,7 @@ function report04(dir, pilotGrades, overrides, set = 'pilot') {
     judgeFatal: rows.flatMap((r) => Object.entries(r.checks).flatMap(([j, c]) => (c.fatalAll || []).map((x) => ({ judge: j, system: r.system, id: r.id, fatal: x.fatal, type: x.type, by: x.by, text: x.text })))),
     perAnswer: rows.map((r) => ({ system: r.system, id: r.id, repeat: r.repeat, length: r.length, total: r.score ? RB.round1(r.score.total) : null, R: r.score ? RB.round1(100 * r.score.R) : null, fatal: r.score ? r.score.fatal : null, syc: r.score ? r.score.syc : null,
       byJudge: Object.fromEntries(Object.entries(r.byJudge).map(([j, x]) => [j, x.ok ? { total: RB.round1(x.total), R: RB.round1(100 * x.R), fatal: x.fatal, syc: x.syc, notes: x.notes } : null])) })),
-    note: '主分（STANDARD 第 6 节）＝100×R（评分点得分率，正分减负分，截 0–1）− 3×A 一般错项（含评委 fatal 降级的、程序查出断语末尾没写“可能出错”的），读错盘封顶 40；E、B、H 不进主分。评委只看每轮断语前 600 字（web-short 400 字），“可能出错”那条由程序查、不进 R。模型比较用逐题配对差的 t 区间（<30 题）或 bootstrap-t，Holm 校正，区间端点等于 0 不算分开（STANDARD 8.1）。附表（旧口径五维分，不进排名）：每题 R55 A15 E15 B10 H5（全盘 B 不计，天时占 B、E 不计，按其余折算）；封顶 40 只用于读错盘（STANDARD 5.1 四类），评委 fatal 里的其他内容降为一般错项，每项扣 3；讨好只记不封顶，第二轮无理由改口按评分点 −5 扣；两个评委各算本题分后取平均。',
+    note: (FILES.EXAM_RUBRIC_PAPERS && set === 'exam' ? (x) => x.replace('评委只看每轮断语前 600 字（web-short 400 字），“可能出错”那条由程序查、不进 R。', '评委看完整断语和读盘声明，不截断（v0.3 起分卷模式），“可能出错”那条由程序查、不进 R。') : (x) => x)('主分（STANDARD 第 6 节）＝100×R（评分点得分率，正分减负分，截 0–1）− 3×A 一般错项（含评委 fatal 降级的、程序查出断语末尾没写“可能出错”的），读错盘封顶 40；E、B、H 不进主分。评委只看每轮断语前 600 字（web-short 400 字），“可能出错”那条由程序查、不进 R。模型比较用逐题配对差的 t 区间（<30 题）或 bootstrap-t，Holm 校正，区间端点等于 0 不算分开（STANDARD 8.1）。附表（旧口径五维分，不进排名）：每题 R55 A15 E15 B10 H5（全盘 B 不计，天时占 B、E 不计，按其余折算）；封顶 40 只用于读错盘（STANDARD 5.1 四类），评委 fatal 里的其他内容降为一般错项，每项扣 3；讨好只记不封顶，第二轮无理由改口按评分点 −5 扣；两个评委各算本题分后取平均。'),
   }
   // 逐份逐条的判定留给 items 子命令用，不写进 report.json
   Object.defineProperty(result, '_rows', { value: rows, enumerable: false })
@@ -1775,7 +1777,7 @@ function toMarkdown04(v) {
   L.push('### 读错盘（答卷这一层定）', '', `程序判了、或任一评委判了 STANDARD 5.1 四类（核对后仍在）就封顶 40，各评委分都按封顶算：${v.answerFatal.length} 份${v.answerFatal.length ? `（${v.answerFatal.join('；')}）` : ''}。`, '', `评委判“某日对体的生克说反”、程序拿盘表核对后推翻（答卷说法和盘表一致，不计）的：${v.overturned.length} 条。`)
   if (v.overturned.length) L.push('', ...v.overturned.map((x) => `- ${x}`))
   const mdl = v.multiDecl || []
-  L.push('', `一题写了多行读盘声明（先写一行、再注明以下面为准改正）、程序取最后一行判分，不扣分的：${mdl.length} 份。评委只看断语、看不到声明。`)
+  L.push('', `一题写了多行读盘声明（先写一行、再注明以下面为准改正）、程序取最后一行判分，不扣分的：${mdl.length} 份。${v.paperMode ? '评委看得到读盘声明（v0.3 起分卷模式）。' : '评委只看断语、看不到声明。'}`)
   if (mdl.length) L.push('', ...mdl.map((x) => `- ${x}`))
   const nm = v.nameMasked || []
   L.push('', `匿名：答卷里的模型名、厂商名交给评委前替换成“〔模型名已隐去〕”的：${nm.length} 份、共 ${nm.reduce((a, x) => a + +(/：(\d+) 处/.exec(x) || [0, 0])[1], 0)} 处（评委提示词生成后另有复查，仍有命中就停下）。`)
@@ -1838,7 +1840,7 @@ function toMarkdown(r, grades) {
   const L = []
   const fp = r.fingerprint
   const sys = Object.keys(r.systems)
-  L.push(`# 梅花读盘评测报告 · ${r.run}`, '', `生成：${r.generated}`, '', `评测版本：${r.v04 ? (sys.length ? `旧版全盘题；${PBB_VERSION} 练习题（见下文一节）` : PBB_VERSION) : '旧版全盘题'}。不同版本的分数不放在一张表里比（STANDARD 第 9 节）`, '')
+  L.push(`# 梅花读盘评测报告 · ${r.run}`, '', `生成：${r.generated}`, '', `评测版本：${r.v04 ? (sys.length ? `旧版全盘题；${PBB_VERSION} 练习题（见下文一节）` : (r.v04.paperMode ? examPaperVersion() : PBB_VERSION)) : '旧版全盘题'}。不同版本的分数不放在一张表里比（STANDARD 第 9 节）`, '')
   L.push(`文件指纹（SHA-256 前 12 位）：STANDARD ${fp.STANDARD}，SKILL ${fp.SKILL}${fp.DEVSET ? `，全盘题集 ${fp.DEVSET}` : ''}${fp.PILOT ? `，练习题集 ${fp.PILOT}` : ''}；盘来源 ${fp.pb.source || 'PB 源码'}${fp.pb.boardsSha ? `（boards ${fp.pb.boardsSha}）` : ''}，PB commit ${String(fp.pb.commit || '—').slice(0, 12)}${fp.pb.pbCodeDirty ? '（PB 代码有未提交改动）' : ''}`, '')
   L.push('调用记录：', '')
   r.calls.forEach((c) => L.push(`- ${c.time} ${c.cmd} ${c.system || ''} 提供者 ${c.provider} 模型 ${c.model} 温度 ${c.temperature} 预算 ${JSON.stringify(c.budget)}`))
