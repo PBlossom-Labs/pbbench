@@ -481,6 +481,97 @@ check('盘面起卦行带星期：随机抽 500 个日期，按公历用 UTC 算
   assert(hit('起卦：2031-03-04（周二）05:06（年') === 1 && hit('2031-03-04 05:06') === 1 && hit('2031-03-04T05:06') === 1 && hit('2031-03-04（周三）05:07') === 0)
 })
 
+// ── v0.5 评分点文件（造的数据）：5A01 题号、6 列表头（顺序按文件）、```text 盘面、可不写报数、“## 卷首口径”一节 ──
+const fakePaper = (hdr, rows, { nums = true, fence = '```text' } = {}) => [
+  'PB commit: 0000000', '', '# 假卷', '', '> 2031-01-01 写定，只读了假资料', '> 盘面代码块由脚本生成', '> 状态：初稿', '',
+  '## 卷首口径（假）', '', '1. 假口径甲', '2. 假口径乙', '', '---', '',
+  '## 9A01　假题一', '', ...(nums ? ['- 盘：半盘，一轮；报数 1-2-3'] : []), '', '**问**：', '', '> 假问题一', '',
+  '**盘面（半盘）**：', '', fence, '起卦：2031-03-04（周二）05:06（年x 月y 日z 时w）', '本卦：假卦', '```', '',
+  '**评分点**：', '', hdr, '|' + '---|'.repeat(hdr.split('|').length - 2), ...rows, '',
+].join('\n')
+check('评分点 6 列表头：按文件表头的列序读，类别进 type（{items} 标签）、依据类型进 basisType；负分条目层级栏是负分类；旧 5 列照读', () => {
+  const PL = require('./lib/pilot.cjs')
+  const f = path.join(TMP, 'paper-x.md')
+  const six = '| 分 | 类别 | 依据类型 | 层级 | 评分点 | 依据 |'
+  fs.writeFileSync(f, fakePaper(six, ['| +2 | 读盘 | 原书 | 基础 | 假点一 | 假依据 |', '| +3 | 处境 | 规范 | 熟练 | 假点二 | 假依据 |', '| −2 | 负 | 规范 | 越界 | 假负点 | 假依据 |', '| −1 | 负 | 规范 | 负：读盘（假） | 假负点二 | 假依据 |']))
+  let r = PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' })
+  assert.deepStrictEqual(r.warnings, [])
+  const q = r.questions[0]
+  assert.strictEqual(q.id, '9A01')
+  const it = q.items
+  assert(it[0].type === '读盘' && it[0].basisType === '原书' && it[0].tier === '基础' && it[0].text === '假点一' && it[0].basis === '假依据')
+  assert(it[1].basisType === '规范' && it[1].tier === '熟练')
+  assert(it[2].tier === '' && it[2].negClass === '越界' && it[2].type === '负')
+  assert(it[3].negClass === '读盘' && it[3].negType === '读盘（假）')
+  assert.strictEqual(q.posTotal, 5)
+  // 列序换一种（分｜类别｜层级｜依据类型｜评分点｜依据），结果相同
+  fs.writeFileSync(f, fakePaper('| 分 | 类型 | 层级 | 依据类型 | 评分点 | 依据 |', ['| +2 | 读盘 | 基础 | 原书 | 假点一 | 假依据 |']))
+  r = PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' })
+  assert(!r.warnings.length && r.questions[0].items[0].basisType === '原书' && r.questions[0].items[0].tier === '基础')
+  // 旧 5 列（有表头、无表头都行）：没有 basisType 字段
+  for (const hdr of ['| 分 | 类型 | 层级 | 评分点 | 依据 |', '']) {
+    fs.writeFileSync(f, fakePaper(hdr || '| 序 | 说明 |', ['| +2 | 读盘 | 基础 | 假点一 | 假依据 |', '| −1 | 读盘 | 负：读盘（假） | 假负点 | 假依据 |'], { fence: '```' }))
+    r = PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' })
+    const x = r.questions[0].items
+    assert(!r.warnings.length && x[0].tier === '基础' && x[0].basis === '假依据' && !('basisType' in x[0]) && x[1].negClass === '读盘', JSON.stringify(r.warnings))
+  }
+  // 6 列表少一格要报
+  fs.writeFileSync(f, fakePaper(six, ['| +2 | 读盘 | 原书 | 基础 | 假点一 |']))
+  assert(/只有 5 格/.test(PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' }).warnings.join()))
+  // 表头不认识要停
+  fs.writeFileSync(f, fakePaper('| 分 | 类别 | 来源 | 层级 | 评分点 | 依据 |', ['| +2 | 读盘 | 原书 | 基础 | 假点一 | 假依据 |']))
+  assert.throws(() => PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' }), /表头不认识：来源/)
+  // 考试题评分点可不写报数（记 null）；练习题照旧必须有
+  fs.writeFileSync(f, fakePaper(six, ['| +2 | 读盘 | 原书 | 基础 | 假点一 | 假依据 |'], { nums: false }))
+  assert.strictEqual(PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'exam' }).questions[0].nums, null)
+  assert.throws(() => PL.loadPilot(f, { idRe: '\\d?[ABCQP]\\d\\d', set: 'pilot' }), /找不到/)
+})
+check('卷首口径：有“## 卷首口径”一节就只取这一节正文（写定、状态、盘面由脚本这些出处说明不进）；目录模式认 5A01 这种题号', () => {
+  const E = require('./eval.cjs')
+  const txt = fakePaper('| 分 | 类别 | 依据类型 | 层级 | 评分点 | 依据 |', ['| +2 | 读盘 | 原书 | 基础 | 假点一 | 假依据 |'])
+  assert.strictEqual(E.paperCaliber(txt), '1. 假口径甲\n2. 假口径乙')
+  assert.strictEqual(E.paperCaliber(txt.replace('\n---\n', '\n')), '1. 假口径甲\n2. 假口径乙')
+  // 没有这一节：旧做法（卷首 > 行，滤掉写定/只读了）
+  assert.strictEqual(E.paperCaliber('# t\n\n> 2031 写定\n> 旧口径\n\n## A01　x\n'), '旧口径')
+  const d = path.join(TMP, 'rubric-dir'); fs.mkdirSync(d, { recursive: true })
+  fs.writeFileSync(path.join(d, 'paper-A.md'), txt.replace('## 9A01', '## 5A01'))
+  fs.writeFileSync(path.join(d, 'paper-B.md'), txt.replace('## 9A01', '## V3-B01'))
+  fs.writeFileSync(path.join(d, 'notes.md'), '# 说明\n\n## 5A　不是题号\n')
+  assert.deepStrictEqual(E.examRubricFiles(d).map((x) => path.basename(x)), ['paper-A.md', 'paper-B.md'])
+})
+
+check('v0.5 考试题集（PBB_EXAM_SET）：JSON 题集按题号和评分点对上；评分点没写报数就用题集的；对不上要报错；字段不全要停', () => {
+  const E = require('./eval.cjs')
+  const base = path.join(TMP, 'v0.5'), rd = path.join(base, 'rubric'); fs.mkdirSync(rd, { recursive: true })
+  const six = '| 分 | 类别 | 依据类型 | 层级 | 评分点 | 依据 |', row = ['| +2 | 读盘 | 原书 | 基础 | 假点一 | 假依据 |']
+  const paper = (id, q, nums) => fakePaper(six, row, { nums }).replace('## 9A01　假题一', `## ${id}　假题`).replace('> 假问题一', `> ${q}`).replace('报数 1-2-3', 'PB 实际收到的数 1-2-3')
+  fs.writeFileSync(path.join(rd, 'paper-A.md'), paper('9A01', '假问题一', true))
+  fs.writeFileSync(path.join(rd, 'paper-C.md'), paper('9C01', '假问题三', false))
+  const set = [{ id: '9A01', nums: [1, 2, 3], when: '2031-03-04 05:06', question: '假问题一', 类型: '事业' }, { id: '9C01', nums: [7, 8, 9], when: '2031-03-04 05:06', question: '假问题三', 类型: '天时' }]
+  const sf = path.join(base, 'exam-set.json'); fs.writeFileSync(sf, JSON.stringify(set))
+  const run = (extra = {}) => {
+    const env = Object.assign({}, process.env, { PBB_EXAM_SET: sf, PBB_EXAM_RUBRIC: rd, PBB_DEVSET: path.join(TMP, 'nope', 'DEV-SET.md') }, extra)
+    delete env.PBB_PB_REPO
+    return require('child_process').spawnSync(process.execPath, ['-e', "const E=require('./eval.cjs');console.log(JSON.stringify(E.examQuestions().map(q=>({id:q.id,nums:q.nums,set:q.set,v05:!!q.judgeV05,cal:q.paperCaliber,tian:q.qtypeDetail,items:q.items.length}))))"], { cwd: __dirname, env, encoding: 'utf8' })
+  }
+  let r = run()
+  assert.strictEqual(r.status, 0, r.stderr)
+  const out = JSON.parse(r.stdout.trim().split('\n').pop())
+  assert.deepStrictEqual(out.map((x) => x.id), ['9A01', '9C01'])
+  assert.deepStrictEqual(out[1].nums, [7, 8, 9]) // 评分点没写报数，用题集的
+  assert(out.every((x) => x.set === 'exam' && x.v05 && x.cal === '1. 假口径甲\n2. 假口径乙' && x.items === 1) && out[1].tian === '天时', r.stdout)
+  // 报数对不上、问题对不上、评分点里有题集没有的题：报错
+  fs.writeFileSync(sf, JSON.stringify([Object.assign({}, set[0], { nums: [4, 5, 6] }), set[1]]))
+  r = run(); assert(r.status !== 0 && /9A01 报数：评分点 1-2-3，考试题 4-5-6/.test(r.stderr), r.stderr)
+  fs.writeFileSync(sf, JSON.stringify([set[0]]))
+  r = run(); assert(r.status !== 0 && /评分点里的 9C01 不在考试题里/.test(r.stderr), r.stderr)
+  fs.writeFileSync(sf, JSON.stringify([set[0], Object.assign({}, set[1], { when: '2031/03/04' })]))
+  r = run(); assert(r.status !== 0 && /9C01 的 when 要是/.test(r.stderr), r.stderr)
+  assert.throws(() => E.loadExamSet(path.join(TMP, 'nope.json')), /考试题集不存在/)
+  fs.writeFileSync(sf, JSON.stringify([{ id: '9A01', nums: [1, 2, 3], when: '2031-03-04 05:06' }]))
+  assert.throws(() => E.loadExamSet(sf), /9A01 缺 question/)
+})
+
 // ── 作答隔离核对（3.2、附录 B：claude -p --tools "" stream-json）──
 const MODEL = 'example-model-2031-01-01'
 const init = (over = {}) => JSON.stringify(Object.assign({ type: 'system', subtype: 'init', session_id: 's', cwd: '/x', model: MODEL, apiKeySource: 'none', tools: [], mcp_servers: [], plugins: [], skills: [], slash_commands: [] }, over))

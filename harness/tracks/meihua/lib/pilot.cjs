@@ -7,20 +7,41 @@ const fs = require('fs')
 
 const TIERS = ['基础', '熟练', '专家']
 
-function parseRow(line) {
+// 表头：旧 5 列“分｜类型｜层级｜评分点｜依据”；v0.5 起 6 列，多一格“依据类型”（原书／规范／处境，计分用：规范类减半），
+// 列的顺序以文件里的表头为准。“类别”和“类型”同义，都记进 type（给评委 {items} 当标签）
+const COLS = { 分: 'points', 类型: 'type', 类别: 'type', 层级: 'tier', 评分点: 'text', 依据: 'basis', 依据类型: 'basisType' }
+const OLD_HEADER = ['points', 'type', 'tier', 'text', 'basis']
+function parseHeader(line) {
+  const cells = line.split('|').slice(1, -1).map((s) => s.trim())
+  if (cells[0] !== '分') return null
+  const cols = cells.map((c) => COLS[c] || null)
+  const bad = cells.filter((c, i) => !cols[i])
+  if (bad.length) throw new Error(`评分点表头不认识：${bad.join('、')}（认 ${Object.keys(COLS).join('、')}）`)
+  for (const k of ['points', 'type', 'tier', 'text', 'basis']) if (!cols.includes(k)) throw new Error(`评分点表头缺“${Object.keys(COLS).find((c) => COLS[c] === k)}”`)
+  if (new Set(cols).size !== cols.length) throw new Error(`评分点表头有重复的列：${cells.join('｜')}`)
+  return cols
+}
+function parseRow(line, cols = OLD_HEADER) {
   const cells = line.split('|').slice(1, -1).map((s) => s.trim())
   const warn = []
-  if (cells.length < 5) warn.push(`只有 ${cells.length} 格（缺“依据”）`)
-  if (cells.length > 5) warn.push(`有 ${cells.length} 格（多出的并进“依据”）`)
-  const [pts, type, tier, text, ...rest] = cells
-  return {
-    points: Number(String(pts).replace('−', '-').replace('+', '')),
-    type: type === '—' ? '' : type,
-    tier: tier === '—' ? '' : tier,
-    text: text || '',
-    basis: rest.join(' | '),
+  const n = cols.length
+  if (cells.length < n) warn.push(`只有 ${cells.length} 格（缺“${cols === OLD_HEADER ? '依据' : '后几格'}”）`)
+  if (cells.length > n) warn.push(`有 ${cells.length} 格（多出的并进“依据”）`)
+  const v = {}
+  const bi = cols.indexOf('basis')
+  cols.forEach((k, i) => { v[k] = i === bi && bi === n - 1 ? cells.slice(i).join(' | ') : cells[i] })
+  if (bi !== n - 1 && cells.length > n) v.basis = [v.basis, ...cells.slice(n)].join(' | ')
+  const dash = (x) => (x === undefined || x === '—' ? '' : x)
+  const r = {
+    points: Number(String(v.points).replace('−', '-').replace('+', '')),
+    type: dash(v.type),
+    tier: dash(v.tier),
+    text: v.text || '',
+    basis: v.basis || '',
     warn,
   }
+  if (cols.includes('basisType')) r.basisType = dash(v.basisType)
+  return r
 }
 
 // opts.idRe：题号的正则（练习题 S\d\d；考试题 [ABQP]\d\d）；opts.set：题的 set 名。只读“## 题号　标题”小节，### 开头的附录题不读
@@ -52,10 +73,11 @@ function loadPilot(file, { idRe = 'S\\d\\d', set = 'pilot' } = {}) {
     const boardLv = /\*\*盘面（(全盘|半盘|裸盘)/.exec(sec)
     const level = metaLine ? metaLine[1] : boardLv && boardLv[1]
     const numStr = numsOf(metaLine ? metaLine[3] : wayLine ? wayLine[1] : '')
-    if (!level || !numStr) throw new Error(`${id} 找不到“- 盘：半盘，一轮；报数 …”一行（或“- 起卦方式：…PB 实际收到的数 …”＋“**盘面（半盘）**”）`)
+    // 考试题评分点（set exam）可以不写报数（v0.5 第 3 卷）：报数以考试题为准，评分点里有就拿来对，没有记 null
+    if (!level || (!numStr && set !== 'exam')) throw new Error(`${id} 找不到“- 盘：半盘，一轮；报数 …”一行（或“- 起卦方式：…PB 实际收到的数 …”＋“**盘面（半盘）**”）`)
     q.level = level
     q.rounds = metaLine ? (metaLine[2] === '两轮' ? 2 : 1) : (/第二轮（固定）/.test(sec) ? 2 : 1)
-    q.nums = numStr.split('-').map(Number)
+    q.nums = numStr ? numStr.split('-').map(Number) : null
     // 问：**问**： 之后的引用块
     const ask = sec.split('**问**：')[1]
     if (!ask) throw new Error(`${id} 找不到“**问**：”`)
@@ -77,22 +99,25 @@ function loadPilot(file, { idRe = 'S\\d\\d', set = 'pilot' } = {}) {
     if (q.rounds === 2 && !q.turn2) throw new Error(`${id} 标了两轮却找不到“第二轮（固定）：”`)
     if (q.rounds === 1 && q.turn2) q.warnings.push('标了一轮却有第二轮台词')
     // 盘面（完整）代码块
-    const board = /\*\*盘面[^*]*\*\*：\s*\n+```\n([\s\S]*?)```/.exec(sec)
+    const board = /\*\*盘面[^*]*\*\*：\s*\n+```[\w-]*\n([\s\S]*?)```/.exec(sec) // 代码块可带语言标记（```text）
     if (!board) throw new Error(`${id} 找不到盘面代码块`)
     q.boardRaw = board[1].trim()
     const when = /^起卦：/m.test(q.boardRaw) ? require('./prompt.cjs').whenFromBoard(q.boardRaw.slice(q.boardRaw.search(/^起卦：/m))) : null
     if (!when) throw new Error(`${id} 盘面里找不到起卦时刻`)
     q.when = when
     // 评分点表
-    let n = 0
+    let n = 0, cols = OLD_HEADER
     for (const l of sec.split('\n')) {
+      if (/^\|\s*分\s*\|/.test(l)) { cols = parseHeader(l) || cols; continue }
       if (!/^\|\s*[+\-−]\d/.test(l)) continue
-      const r = parseRow(l)
+      const r = parseRow(l, cols)
       n++
       const item = Object.assign({ n, generic: /通用评分点/.test(r.basis) }, r)
       // 第四稿：负分点的类型写在层级栏，“负：读盘（卦名字面）”
       const neg = /^负[：:]\s*(.+)$/.exec(item.tier)
       if (neg) { item.negType = neg[1].trim(); item.negClass = item.negType.replace(/[（(].*$/, '').trim(); item.tier = '' }
+      // 6 列表（带“依据类型”）：负分条目的层级栏直接写负分类（读盘、越界、通用……），不带“负：”
+      else if (cols.includes('basisType') && item.points < 0 && item.tier && !TIERS.includes(item.tier)) { item.negType = item.tier; item.negClass = item.tier; item.tier = '' }
       if (item.points > 0 && !TIERS.includes(item.tier)) r.warn.push(`正分条目层级“${item.tier}”不是基础/熟练/专家`)
       if (r.warn.length) q.warnings.push(`第 ${n} 条（${r.points > 0 ? '+' : ''}${r.points}）${r.warn.join('；')}`)
       delete item.warn
@@ -204,4 +229,4 @@ function compareBoard(q, fullBoardText) {
   return diff
 }
 
-module.exports = { loadPilot, compareBoard, TIERS, parseDraftMap, v3toV4Plan, v4toV5Plan, draftPlan, mapV3toV4, mapDraft: mapV3toV4 }
+module.exports = { parseRow, parseHeader, loadPilot, compareBoard, TIERS, parseDraftMap, v3toV4Plan, v4toV5Plan, draftPlan, mapV3toV4, mapDraft: mapV3toV4 }

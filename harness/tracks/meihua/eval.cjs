@@ -43,6 +43,7 @@
 //                         有它时 judge、render 给考试题的评委提示词自动加现行裁决口径段；--rulings off 不加（重现旧批次用）
 //   环境变量 PBB_EXAM_RUBRIC   考试题评分点（不随 PBB 发布；不给就找 DEV-SET 同目录的 EXAM-v0.1.md）；有它时考试题按评分点走逐条评委，报告出“考试题”主分
 //                             v0.3 起可给多个文件（逗号或冒号分隔）或一个目录；分卷时每卷卷首口径放进该卷评委提示词（【评分点】之前）
+//   环境变量 PBB_EXAM_SET 或 --exam-set <路径>   v0.5 起的考试题集（私有 JSON：[{id, nums, when, question, 类型}]）；给了就不读 DEV-SET，评分点按题号对上，评分点没写报数用题集的
 //   环境变量 PBB_THRESHOLDS 或 report --thresholds <路径>   预注册阈值文件：报告按它报读错盘率、声明合格率、主分（清单类／判断类，评委分开）
 //   render --format web-short   渲染网页短格式答卷的评委提示词；答卷文件名也认考试题（A01-x.md、V3-A01-x.md）
 'use strict'
@@ -72,12 +73,15 @@ const FILES = { STANDARD: path.join(DOCS, 'STANDARD.md'), SKILL: path.join(DOCS,
 // 考试题评分点（不公开，和 DEV-SET 放一起）：PBB_EXAM_RUBRIC 指定，不给就找 DEV-SET 同目录的 EXAM-v0.1.md。
 // v0.3 起可给多个文件（逗号或冒号分隔），也可给目录（读目录里含“## 题号”小节的 .md，按文件名排序；DECISIONS.md 这类没有题的不读）。
 // FILES.EXAM_RUBRICS 是全部文件；FILES.EXAM_RUBRIC 留第一个，旧代码按单文件用的地方不变
+// 题号：A01、V3-A01（v0.3），以及 v0.5 起以数字开头的 5A01
+const EXAM_ID_RE = '\\d?[ABCQP]\\d\\d'
+const EXAM_ID_HEAD = new RegExp(`^## (?:V\\d+-)?${EXAM_ID_RE}[\\s　]`, 'm')
 function examRubricFiles(spec) {
   if (!spec) return [path.join(path.dirname(FILES.DEVSET), 'EXAM-v0.1.md')]
   const out = []
   for (const part of String(spec).split(/[,:]/).map((x) => x.trim()).filter(Boolean)) {
     const p = path.resolve(part)
-    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) out.push(...fs.readdirSync(p).filter((f) => /\.md$/.test(f) && /^## (?:V\d+-)?[A-Z]\d\d[\s　]/m.test(fs.readFileSync(path.join(p, f), 'utf8'))).sort().map((f) => path.join(p, f)))
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) out.push(...fs.readdirSync(p).filter((f) => /\.md$/.test(f) && EXAM_ID_HEAD.test(fs.readFileSync(path.join(p, f), 'utf8'))).sort().map((f) => path.join(p, f)))
     else out.push(p)
   }
   return out
@@ -130,7 +134,10 @@ const isRubricSet = (s) => RUBRIC_SETS.has(s)
 let EXAM_RUBRIC = null
 // 每卷卷首（第一个“---”或第一道题之前）的口径段：去掉标题、作者与来源说明（写定、只读了）、“盘面…照抄”这类出处行，
 // 其余原样给评委，放在评分点之前（batchPrompt）。v0.1 的单文件没有这段时为空
+// v0.5 起口径写在“## 卷首口径”一节：只取这一节的正文（到下一个 ## 或 --- 为止），卷首的出处说明（写定、状态、盘面由脚本……）一概不进
 function paperCaliber(text) {
+  const sec = /^## 卷首口径[^\n]*\n([\s\S]*?)(?=^## |^---\s*$|(?![\s\S]))/m.exec(String(text))
+  if (sec) return sec[1].trim()
   const head = String(text).split(/\n(?:---\s*\n|## )/)[0]
   return head.split('\n').filter((l) => /^>/.test(l)).map((l) => l.replace(/^>\s?/, ''))
     .filter((l) => l.trim() && !/写定|只读了/.test(l) && !/^\*{0,2}盘面[、，]/.test(l)).join('\n').trim()
@@ -141,7 +148,7 @@ function examRubric() {
     const all = { questions: [], warnings: [], files: [] }
     const multi = FILES.EXAM_RUBRICS.length > 1
     for (const f of FILES.EXAM_RUBRICS) {
-      const r = loadPilot(f, { idRe: '[ABCQP]\\d\\d', set: 'exam' })
+      const r = loadPilot(f, { idRe: EXAM_ID_RE, set: 'exam' })
       // 只有分卷的评分点（多个文件或给目录，v0.3 起）才把卷首口径放进评委提示词；v0.1 单文件的卷首是出卷记录（含 PB 分数等），
       // 冻结的 v0.2.1 评委提示词也没有这段，不加
       const caliber = FILES.EXAM_RUBRIC_PAPERS ? paperCaliber(fs.readFileSync(f, 'utf8')) : ''
@@ -156,8 +163,27 @@ function examRubric() {
   }
   return EXAM_RUBRIC
 }
+// v0.5 起考试题集可以是私有 JSON（PBB_EXAM_SET 或 --exam-set）：[{id, nums, when, question, qtype}]；不给就照旧读 DEV-SET＋替换题
+const examSetFile = () => (process.env.PBB_EXAM_SET ? path.resolve(process.env.PBB_EXAM_SET) : null)
+const hasExamSet = () => !!examSetFile() || fs.existsSync(FILES.DEVSET)
+function loadExamSet(f) {
+  if (!fs.existsSync(f)) throw new Error(`考试题集不存在：${f}（PBB_EXAM_SET／--exam-set）`)
+  const qs = JSON.parse(fs.readFileSync(f, 'utf8'))
+  if (!Array.isArray(qs) || !qs.length) throw new Error(`考试题集 ${path.basename(f)} 要是题的数组`)
+  const seen = new Set()
+  return qs.map((q) => {
+    for (const k of ['id', 'nums', 'when', 'question']) if (!q[k]) throw new Error(`考试题集 ${path.basename(f)}：${q.id || '?'} 缺 ${k}`)
+    if (!Array.isArray(q.nums) || q.nums.length !== 3 || !q.nums.every(Number.isInteger)) throw new Error(`考试题集：${q.id} 的 nums 要是 3 个整数`)
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(q.when)) throw new Error(`考试题集：${q.id} 的 when 要是 YYYY-MM-DD HH:MM`)
+    if (seen.has(q.id)) throw new Error(`考试题集：${q.id} 重复`)
+    seen.add(q.id)
+    const qtype = q.qtype || q['类型'] || ''
+    return { id: q.id, kind: q.kind || qtype, gua: null, nums: q.nums, when: q.when, qtype, qtypeDetail: q.qtypeDetail || qtype, question: q.question }
+  })
+}
+function examBase() { const f = examSetFile(); return f ? loadExamSet(f) : loadExam(FILES.DEVSET) }
 function examQuestions() {
-  const base = loadExam(FILES.DEVSET).map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
+  const base = examBase().map((q) => Object.assign({ set: 'devset', level: '全盘' }, q))
   const R = examRubric()
   if (!R) return base
   const rm = new Map(R.questions.map((q) => [q.id, q]))
@@ -165,7 +191,7 @@ function examQuestions() {
   const out = base.map((q) => {
     const r = rm.get(q.id)
     if (!r) { bad.push(`${q.id} 没有评分点`); return q }
-    if (r.nums.join('-') !== q.nums.join('-')) bad.push(`${q.id} 报数：评分点 ${r.nums.join('-')}，考试题 ${q.nums.join('-')}`)
+    if (r.nums && r.nums.join('-') !== q.nums.join('-')) bad.push(`${q.id} 报数：评分点 ${r.nums.join('-')}，考试题 ${q.nums.join('-')}`)
     if (r.when !== q.when) bad.push(`${q.id} 起卦时刻：评分点 ${r.when}，考试题 ${q.when}`)
     if (r.question.trim() !== String(q.question).trim()) bad.push(`${q.id} 问题：评分点「${r.question}」，考试题「${q.question}」`)
     return Object.assign({}, q, { set: 'exam', level: r.level, title: r.title, items: r.items, posTotal: r.posTotal, tierTotals: r.tierTotals, judgeNote: r.judgeNote || null, judgeExtras: r.judgeExtras || [], ...(FILES.EXAM_RUBRIC_PAPERS ? { rubricPapers: true } : {}), ...(FILES.EXAM_RUBRIC_PAPERS && V05.isV05(examPaperVersion()) ? { judgeV05: true } : {}), boardRaw: r.boardRaw, warnings: r.warnings, rubricId: r.rubricId || r.id, rubricFile: r.rubricFile, paperCaliber: r.paperCaliber || null })
@@ -176,13 +202,13 @@ function examQuestions() {
 }
 // 按编号查题：开发集（A/B/Q/P 开头）和实战题（S 开头）编号不重叠，合在一张表里
 function allQuestions() {
-  const m = new Map(fs.existsSync(FILES.DEVSET) ? examQuestions().map((q) => [q.id, q]) : [])
+  const m = new Map(hasExamSet() ? examQuestions().map((q) => [q.id, q]) : [])
   if (fs.existsSync(FILES.PILOT)) for (const q of pilotSet().questions) m.set(q.id, q)
   return m
 }
 
 function selectQuestions(o) {
-  const set = o.set || (fs.existsSync(FILES.DEVSET) ? 'devset' : 'pilot')
+  const set = o.set || (hasExamSet() ? 'devset' : 'pilot')
   if (!['devset', 'pilot'].includes(set)) throw new Error(`--set 只能是 devset 或 pilot，收到 ${set}`)
   const all = set === 'pilot' ? pilotSet().questions : examQuestions()
   if (!o.ids) return all
@@ -2906,6 +2932,7 @@ async function main() {
   if (o.provider === 'demo') Object.assign(o, { provider: 'mock', mock: demoMock, model: o.model || 'demo', demo: true })
   const cmd = o._[0]
   if (o.judgeTpl && o.judgeTpl !== true) process.env.PBB_JUDGE_TPL_V05 = path.resolve(String(o.judgeTpl))
+  if (o.examSet && o.examSet !== true) process.env.PBB_EXAM_SET = path.resolve(String(o.examSet))
   if (o.standardV05 && o.standardV05 !== true) process.env.PBB_STANDARD_V05 = path.resolve(String(o.standardV05))
   if (cmd === 'ask') return cmdAsk(o)
   if (cmd === 'grade') return cmdGrade(o)
@@ -3080,4 +3107,4 @@ function cmdLeakCheck(o = {}) {
   return { hits, bad, ok, files: files.length, commits: texts.length - files.length }
 }
 
-module.exports = { leakExamFile, cmdLeakCheck, firstAnswerAt, blockOfFrom, judgedTable, review05Lines, readAnchors, importJudgeReply, batchPromptV05, judgeTemplateV05, cmdV05, loadThresholds, pairedBootstrap, thresholdsAnalysis, thresholdsLines, classScore, examRubricFiles, paperCaliber, examRubric, examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
+module.exports = { loadExamSet, examQuestions, rubricContext, leakExamFile, cmdLeakCheck, firstAnswerAt, blockOfFrom, judgedTable, review05Lines, readAnchors, importJudgeReply, batchPromptV05, judgeTemplateV05, cmdV05, loadThresholds, pairedBootstrap, thresholdsAnalysis, thresholdsLines, classScore, examRubricFiles, paperCaliber, examRubric, examFileVersion, paperVersionCheck, readPassphrase, stripPassphrase, candReversalScan, cmdCandReversal, programDeviation, mergeDirection, cmdDirectionApply, cmdRecheckPlan, cmdRecheckApply, rulingsSummary, PBB_VERSION, runVersionWarning, judgedTextOf, cmdLeakCheck, cmdMakePaste, cmdImportPaste, cmdReveal, splitTranscript, paperText, turn2Text, answerCondition, revealName, draftOfPrompt, stripClarify, cmdMakeQ, questionFile, BATCH_SEEDS, BATCH_BOARD, BATCH_DRAFTS, toCurrentDraft, cmdMakeTemplate, templateAnswer, cmdRender, planBatches, batchPrompt, rubricContext, cmdItems, cmdAsk, cmdGrade, cmdJudge, cmdReport, cmdImportFake, FILES, fingerprint, allQuestions, pilotSet, V2_TO_V3, JUDGE_FIXES }
