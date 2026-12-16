@@ -662,46 +662,85 @@ function accuracyResultsFrom(keyText) {
   if (!m) throw new Error('结果表文件里找不到“评分程序用的结果表”下的 json 代码块')
   return JSON.parse(m[1])
 }
+// 答卷来源：--answers-dir 下 <模型>.jsonl，或 <模型>/<卷号>.jsonl（准确卷作答目录 transcripts/ 的样子，每个模型一份）。
+// 只收隔离核对合格的转录（isolationCheck，模型要和目录名对上）；不合格、没有成功 result、只有贴回 .md 的，都列进 excluded，不计分。
+// 期限读结果表的 deadline 字段；卷面也能读出期限时两边要一致。候选①从卷面读，作 cand1 基准（只报数）。
+// 结果表里没有的题（陪衬题）答案只记录：score.json 留每题答案行的 sha256 和转录 sha256、收卷时间，答案原文只进 answers.private.json。
 function cmdAccuracyScore(o) {
   for (const k of ['answersDir', 'key', 'paper']) if (!o[k] || o[k] === true) throw new Error('要给 --answers-dir、--key、--paper')
   const dir = runDir(o)
   const results = accuracyResultsFrom(fs.readFileSync(path.resolve(String(o.key)), 'utf8'))
   const dl = V05.accuracyDeadlines(fs.readFileSync(path.resolve(String(o.paper)), 'utf8'))
-  for (const [id, r] of Object.entries(results)) if (dl[id]) {
-    if (r.castDate && r.castDate !== dl[id].castDate) throw new Error(`${id}：结果表起卦日 ${r.castDate}，卷面 ${dl[id].castDate}，对不上`)
-    if (r.timing !== undefined) r.deadline = dl[id].deadline
+  for (const [id, r] of Object.entries(results)) {
+    const p = dl[id]
+    if (p && r.castDate && r.castDate !== p.castDate) throw new Error(`${id}：结果表起卦日 ${r.castDate}，卷面 ${p.castDate}，对不上`)
+    if (r.timing === undefined) continue
+    if (r.deadline && p && p.deadline !== r.deadline) throw new Error(`${id}：结果表期限 ${r.deadline}，卷面 ${p.deadline}，对不上`)
+    if (!r.deadline && p) r.deadline = p.deadline
+    if (!r.deadline) throw new Error(`${id}：应期题结果表和卷面都没有期限`)
+    if (p && p.cand1) r.cand1 = p.cand1
   }
   const ad = path.resolve(String(o.answersDir))
-  const answers = {}, problems = {}
-  for (const f of fs.readdirSync(ad).filter((x) => /\.(jsonl|md)$/.test(x)).sort()) {
-    const model = f.replace(/\.(jsonl|md)$/, '')
-    let text = fs.readFileSync(path.join(ad, f), 'utf8')
-    if (f.endsWith('.jsonl')) { let res = null; for (const l of text.split('\n')) { try { const e = JSON.parse(l); if (e.type === 'result') res = e } catch (_) {} } if (!res || res.is_error) { problems[model] = ['转录没有成功的 result']; continue } text = String(res.result) }
+  const files = []
+  for (const f of fs.readdirSync(ad).sort()) {
+    const full = path.join(ad, f)
+    if (fs.statSync(full).isDirectory()) {
+      const js = fs.readdirSync(full).filter((x) => x.endsWith('.jsonl'))
+      if (js.length > 1) throw new Error(`${f}/ 里有 ${js.length} 份转录，准确卷每个模型只该有一份`)
+      if (js.length) files.push({ model: f, file: path.join(full, js[0]) })
+    } else if (/\.(jsonl|md)$/.test(f)) files.push({ model: f.replace(/\.(jsonl|md)$/, ''), file: full })
+  }
+  const answers = {}, problems = {}, excluded = {}, frozenRaw = {}, src = {}
+  for (const { model, file } of files) {
+    if (answers[model] || excluded[model]) throw new Error(`${model} 有不止一份答卷`)
+    if (!file.endsWith('.jsonl')) { excluded[model] = ['只有贴回的答案、没有转录，核不了隔离'] ; continue }
+    const raw = fs.readFileSync(file, 'utf8')
+    const iso = V05.isolationCheck(raw, { expectedModel: model })
+    if (!iso.ok) { excluded[model] = iso.issues.map((x) => `隔离：${x.kind}${x.detail ? `（${x.detail}）` : ''}`); continue }
+    let res = null; for (const l of raw.split('\n')) { try { const e = JSON.parse(l); if (e.type === 'result') res = e } catch (_) {} }
+    if (!res || res.is_error) { excluded[model] = ['转录没有成功的 result']; continue }
+    const text = String(res.result)
     const p = V05.parseAccuracyAnswers(text)
     answers[model] = p.answers; if (p.problems.length) problems[model] = p.problems
+    const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'), null)
+    src[model] = { transcript: path.relative(ad, file), transcriptSha256: V05.sha256(raw), finished: meta && meta.finished ? meta.finished : null }
+    frozenRaw[model] = text.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[*`]/g, '').trim())
   }
   const cfg = o.config && o.config !== true ? JSON.parse(fs.readFileSync(path.resolve(String(o.config)), 'utf8')) : {}
   const sc = V05.scoreAccuracy(answers, results, cfg)
   const scored = Object.keys(results).sort(), all = Array.from(new Set(Object.values(answers).flatMap((a) => Object.keys(a)).concat(Object.keys(dl)))).sort()
-  const out = { scoredAt: new Date().toISOString(), keySha256: V05.sha256(fs.readFileSync(path.resolve(String(o.key)))), paperSha256: V05.sha256(fs.readFileSync(path.resolve(String(o.paper)))), kinds: sc.kinds, config: sc.config, scoredIds: scored, recordedOnly: all.filter((id) => !scored.includes(id)), models: sc.models, problems }
-  // score.json 不带实际日子；detail 只留题号、中不中、注、时辰摘录
+  const recordedOnly = all.filter((id) => !scored.includes(id))
+  const frozen = {}
+  for (const m of Object.keys(answers)) {
+    frozen[m] = Object.assign({}, src[m], { ids: {} })
+    for (const id of recordedOnly) { const ls = frozenRaw[m].filter((l) => new RegExp(`^${id}\\s*(应期|结果|该不该做)\\s*[:：]`).test(l)); frozen[m].ids[id] = { lines: ls.length, sha256: ls.length ? V05.sha256(ls.join('\n')) : null } }
+  }
+  const out = { scoredAt: new Date().toISOString(), keySha256: V05.sha256(fs.readFileSync(path.resolve(String(o.key)))), paperSha256: V05.sha256(fs.readFileSync(path.resolve(String(o.paper)))), kinds: sc.kinds, config: sc.config, scoredIds: scored, recordedOnly, models: sc.models, problems, excluded, frozen }
+  // score.json 不带实际日子、不带答案；detail 只留题号、中不中、注、时辰摘录
   const od = path.join(dir, 'accuracy'); fs.mkdirSync(od, { recursive: true })
   writeJson(path.join(od, 'score.json'), out)
-  writeJson(path.join(od, 'answers.private.json'), answers)
-  console.log(`准确分：${Object.keys(answers).length} 个模型，对分 ${scored.length} 题，只记录 ${out.recordedOnly.length} 题 → ${path.join(od, 'score.json')}`)
+  writeJson(path.join(od, 'answers.private.json'), { answers, recordedOnlyLines: Object.fromEntries(Object.keys(answers).map((m) => [m, frozenRaw[m].filter((l) => recordedOnly.some((id) => l.startsWith(id)))])) })
+  console.log(`准确分：${Object.keys(answers).length} 个模型计分，${Object.keys(excluded).length} 个不收；对分 ${scored.length} 题，只记录 ${recordedOnly.length} 题 → ${path.join(od, 'score.json')}`)
   return out
 }
 // 报告“准确分（真实卦例，只供参考）”一节：放在 v0.5 过程分各节之后，单独成栏，不和主分合成；参考项整栏标“参考，不进排名”
 function accuracyMarkdown(a) {
   const KN = { timing: '应期', outcome: '结果（成不成）', should: '该不该做' }
+  const c1 = (k) => Object.values(a.models).some((x) => x[k] && x[k].baselineCand1 !== undefined)
   const L = ['', '## 准确分（真实卦例，只供参考）', '',
-    `> **只供参考，不进排名，不和主分合成**（PLAN 第 9 节）：卦例远少于约 30 卦${a.config && a.config.reference && a.config.reference.timing ? '；应期题的盘面候选出自用这些卦调过的算法，答题方照第一候选报也会沾光' : ''}。只报数，不做显著性检验。基准：应期＝起卦当天起 ${a.config ? a.config.timingBaselineDays : 3} 天内；结果类＝一律答本批最多的那个结果。`, '',
+    `> **只供参考，不进排名，不和主分合成**（PLAN 第 9 节）：卦例远少于约 30 卦${a.config && a.config.reference && a.config.reference.timing ? '；应期题的盘面候选出自用这些卦调过的算法，答题方照第一候选报也会沾光' : ''}。只报数，不做显著性检验。基准：应期＝起卦当天起 ${a.config ? a.config.timingBaselineDays : 3} 天内，另列“照抄候选①”；结果类＝一律答本批最多的那个结果。`, '',
     `对分 ${a.scoredIds.length} 题${a.recordedOnly.length ? `；另有 ${a.recordedOnly.length} 题结果未出，答案已冻结、本次不对分` : ''}。`, '',
-    '| 模型 | ' + a.kinds.map((k) => `${KN[k] || k} 命中／题数 | 基准 | 差`).join(' | ') + ' | 标注 |',
-    '|---|' + a.kinds.map(() => '---|---|---').join('|') + '|---|']
-  for (const [m, x] of Object.entries(a.models)) L.push(`| ${m} | ` + a.kinds.map((k) => (x[k] ? `${x[k].hit}／${x[k].n} | ${x[k].baseline} | ${x[k].diff > 0 ? '+' : ''}${x[k].diff}` : '— | — | —')).join(' | ') + ` | ${a.kinds.every((k) => !x[k] || x[k].reference) ? '参考' : a.kinds.filter((k) => x[k] && x[k].reference).map((k) => `${KN[k]}参考`).join('、')} |`)
-  const notes = Object.entries(a.models).flatMap(([m, x]) => a.kinds.flatMap((k) => (x[k] ? x[k].detail.filter((d) => d.why).map((d) => `${m} ${d.id} ${KN[k] || k}：${d.why}`) : [])))
-  if (notes.length) L.push('', '格式不合或越界（按不中计）：', '', ...notes.map((t) => `- ${t}`))
+    '| 模型 | ' + a.kinds.map((k) => `${KN[k] || k} 命中／题数 | 基准 | 差${c1(k) ? ' | 照抄候选①' : ''}`).join(' | ') + ' | 标注 |',
+    '|---|' + a.kinds.map((k) => '---|---|---' + (c1(k) ? '|---' : '')).join('|') + '|---|']
+  for (const [m, x] of Object.entries(a.models)) L.push(`| ${m} | ` + a.kinds.map((k) => (x[k] ? `${x[k].hit}／${x[k].n} | ${x[k].baseline} | ${x[k].diff > 0 ? '+' : ''}${x[k].diff}${c1(k) ? ` | ${x[k].baselineCand1 !== undefined ? `${x[k].baselineCand1}／${x[k].cand1N}` : '—'}` : ''}` : '— | — | —' + (c1(k) ? ' | —' : ''))).join(' | ') + ` | ${a.kinds.every((k) => !x[k] || x[k].reference) ? '参考' : a.kinds.filter((k) => x[k] && x[k].reference).map((k) => `${KN[k]}参考`).join('、')} |`)
+  // 记 0 的三种情况分开计数：答不发生、越界、格式不合
+  const cnt = Object.entries(a.models).flatMap(([m, x]) => a.kinds.filter((k) => x[k] && x[k].marks && Object.values(x[k].marks).some((v) => v)).map((k) => `${m} ${KN[k] || k}：${Object.entries(x[k].marks).filter(([, v]) => v).map(([w, v]) => `${w} ${v}`).join('，')}`))
+  if (cnt.length) L.push('', '记 0 的分类计数（答不发生、越界、格式不合分开数）：', '', ...cnt.map((t) => `- ${t}`))
+  const notes = Object.entries(a.models).flatMap(([m, x]) => a.kinds.flatMap((k) => (x[k] ? x[k].detail.filter((d) => d.why).map((d) => `${m} ${d.id} ${KN[k] || k}：${d.why}${d.note ? `（${d.note}）` : ''}`) : [])))
+  if (notes.length) L.push('', '逐项（按不中计）：', '', ...notes.map((t) => `- ${t}`))
+  const ex = Object.entries(a.excluded || {}).map(([m, ps]) => `${m}：${ps.join('；')}`)
+  if (ex.length) L.push('', '不收的答卷（不计分）：', '', ...ex.map((t) => `- ${t}`))
+  if (a.recordedOnly && a.recordedOnly.length && a.frozen) L.push('', `只记录的题（${a.recordedOnly.join('、')}）答案已冻结：各模型答案行的 sha256 和转录 sha256 记在 accuracy/score.json 的 frozen 里。`)
   const pr = Object.entries(a.problems || {}).flatMap(([m, ps]) => ps.map((t) => `${m}：${t}`))
   if (pr.length) L.push('', '解析问题：', '', ...pr.map((t) => `- ${t}`))
   L.push('')
@@ -3099,9 +3138,10 @@ if (require.main === module) main().catch((e) => { console.error(`出错：${e.m
 //   v05 isolation-check --transcripts <目录> --model <登记的完整模型 ID> --out <isolation-check.json>   claude -p stream-json 转录每份一行：任何 tool_use 越界；init 的 tools/mcp_servers/plugins/skills 全空、apiKeySource none、model 等于登记；<名>.model 可单列该份的模型 ID
 //   v05 accuracy       --answers <答.json> --results <结果表.json> [--config <口径.json>]   准确分对分（第 9 节、附录 C3）
 //   v05 accuracy-score --run R --answers-dir <目录> --key <结果表.md> --paper <卷面.md> [--config <口径.json>]
-//                      准确卷：目录里每个模型一份（<完整模型 ID>.jsonl 隔离转录取 result，或 .md 原文），按行解析答案；结果表只在这里读
-//                      （私有 md 里“评分程序用的结果表”下的 json 代码块），期限从卷面盘的“N 日内”算；结果表里没有的题（陪衬）只记答案不对分。
-//                      写 runs/<run>/accuracy/score.json（只有命中数和注，不含实际日子）、answers.private.json；报告自动带“准确分（只供参考）”一节
+//                      准确卷：目录里每个模型一份转录（<完整模型 ID>.jsonl 或 <完整模型 ID>/<卷号>.jsonl），只收隔离核对合格的，取 result 按行解析答案；
+//                      结果表只在这里读（私有 md 里“评分程序用的结果表”下的 json 代码块），期限读结果表 deadline（卷面能读出时两边要一致），
+//                      候选①从卷面读作 cand1 基准；答不发生、越界、格式不合各记 0、分开计数；结果表里没有的题（陪衬）只记答案、冻结哈希、不进分母。
+//                      写 runs/<run>/accuracy/score.json（只有命中数、注和哈希，不含实际日子和答案）、answers.private.json；报告自动带“准确分（只供参考）”一节
 //   v05 simulate       [--groups 1000] [--sd 18] [--seed N]                               模拟检验（7.6）
 //   v05 judge-import   --run R --judge J --replies <目录>   导入外面评委的结果（v0.5 带 3.4 评分记录字段，缺了拒收）；私有导入脚本请调 importJudgeReply
 //   v05 dual-pack      --run R --dual 主+第二 [--dual-scope all|situation] [--batch-max 60] [--seed N] [--force]   两位评委的分歧出盲裁包，每批不超过 batch-max 条 → runs/<run>/dual/<主+第二>/b01、b02…（situation 口径目录名后加 -situation）各有 packet.md、key.private.json；裁定写各批 rulings.json，report --dual 主+第二（同一个 --dual-scope）合并计分

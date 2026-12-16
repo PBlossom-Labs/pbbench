@@ -854,39 +854,59 @@ check('准确分：应期窗口含实际日为中、超过 3 天或格式不合�
   assert.deepStrictEqual(r.kinds, ['timing', 'outcome'])  // 默认不考“该不该做”（C3）
   const t = r.models.M.timing
   assert(t.n === 3 && t.hit === 1 && t.baseline === 2 && t.diff === -1 && t.reference === true && t.rankable === false)
-  assert(/超过 3 天/.test(t.detail.find((x) => x.id === 'K2').why) && t.detail.find((x) => x.id === 'K3').why === '格式不合')
+  const k2 = t.detail.find((x) => x.id === 'K2')
+  assert(k2.why === '格式不合' && /超过 3 天/.test(k2.note) && t.detail.find((x) => x.id === 'K3').why === '格式不合' && t.marks.格式不合 === 2 && t.marks.越界 === 0)
+  assert(t.baselineCand1 === undefined)  // 结果表没带候选①就不报 cand1
   const o = r.models.M.outcome
   assert(o.n === 2 && o.hit === 1 && o.reference === true)  // 卦例 < 30：参考
   const r2 = V.scoreAccuracy(answers, results, { kinds: { should: true }, reference: { timing: false }, referenceBelow: 1 })
   assert(r2.kinds.includes('should') && r2.models.M.should.hit === 1 && r2.models.M.timing.reference === false && r2.models.M.timing.rankable === true)
 })
 
-check('准确卷：按行解析答案（一天、窗口、期限内不发生、两个窗口、重复作答）；期限从卷面盘算，越界、答期限外不中；结果表里没有的题只记录；报告带“只供参考”一节且不含实际日子', () => {
+check('准确卷：按行解析答案；期限读结果表 deadline（卷面不一致就停）、卷面候选①作 cand1 基准；答不发生、越界、格式不合各记 0 分开计数；只收隔离合格的转录；陪衬题只记录、冻结哈希、不进分母；报告只供参考且不含实际日子', () => {
   const E = require('./eval.cjs')
   const p = V.parseAccuracyAnswers(['9Z01 应期：2031-03-05 至 2031-03-07  时辰：午时', '9Z01 结果：不成', '9Z02 应期：期限内不发生', '`9Z03 应期：2031-03-05 至 2031-03-06，或 2031-03-09`', '9Z04 应期：2031-03-06', '9Z04 应期：2031-03-07', '**9Z05 结果：成。**', '依据：随便写写'].join('\n'))
   assert.deepStrictEqual(p.answers['9Z01'], { timing: { from: '2031-03-05', to: '2031-03-07', hour: '午时' }, outcome: '不成' })
   assert(p.answers['9Z02'].timing.none && typeof p.answers['9Z03'].timing === 'string' && /^重复/.test(p.answers['9Z04'].timing) && p.answers['9Z05'].outcome === '成' && p.problems.length === 1)
   const paper = ['# 假准确卷', '', '## 9Z01', '', '```', '起卦：2031-03-04 卯时（年… 月… 日… 时…）', '应期（日）：5 日内（到 3 月 9 日）；候选按 PB 排名：① 3.5', '```', '', '## 9Z02', '', '```', '起卦：2031-03-04 卯时', '应期（日）：2 日内（到 3 月 6 日）', '```', '', '## 9Z05', '', '```', '起卦：2031-04-01 午时', '```', ''].join('\n')
-  assert.deepStrictEqual(V.accuracyDeadlines(paper), { '9Z01': { castDate: '2031-03-04', deadline: '2031-03-09' }, '9Z02': { castDate: '2031-03-04', deadline: '2031-03-06' } })
+  assert.deepStrictEqual(V.accuracyDeadlines(paper), { '9Z01': { castDate: '2031-03-04', deadline: '2031-03-09', cand1: { from: '2031-03-05', to: '2031-03-05' } }, '9Z02': { castDate: '2031-03-04', deadline: '2031-03-06' } })
+  // 跨年：12 月起卦、候选①跨到 1 月
+  assert.deepStrictEqual(V.accuracyDeadlines('## 9Z09\n起卦：2031-12-28 卯时\n应期（日）：9 日内（到 1 月 6 日）；候选按 PB 排名：① 12.30–1.1（x） ② 1.3\n')['9Z09'], { castDate: '2031-12-28', deadline: '2032-01-06', cand1: { from: '2031-12-30', to: '2032-01-01' } })
   const base = path.join(TMP, 'acc'), ad = path.join(base, 'ans'); fs.mkdirSync(ad, { recursive: true })
-  const key = ['# 假结果表', '', '## 5. 评分程序用的结果表', '', '```json', JSON.stringify({ '9Z01': { castDate: '2031-03-04', timing: '2031-03-06', outcome: '不成' }, '9Z02': { castDate: '2031-03-04', timing: '2031-03-05' } }), '```', ''].join('\n')
+  const key = ['# 假结果表', '', '## 5. 评分程序用的结果表', '', '```json', JSON.stringify({ '9Z01': { castDate: '2031-03-04', timing: '2031-03-06', deadline: '2031-03-09', outcome: '不成' }, '9Z02': { castDate: '2031-03-04', timing: '2031-03-05' } }), '```', ''].join('\n')
   fs.writeFileSync(path.join(base, 'key.md'), key); fs.writeFileSync(path.join(base, 'paper.md'), paper)
-  const res = (t) => [JSON.stringify({ type: 'system', subtype: 'init' }), JSON.stringify({ type: 'result', is_error: false, result: t })].join('\n')
-  fs.writeFileSync(path.join(ad, 'model-a.jsonl'), res('9Z01 应期：2031-03-05 至 2031-03-07\n9Z01 结果：不成\n9Z02 应期：2031-03-05 至 2031-03-07\n9Z05 结果：成'))
-  fs.writeFileSync(path.join(ad, 'model-b.md'), '9Z01 应期：期限内不发生\n9Z01 结果：成\n9Z02 应期：2031-03-05')
+  const res = (m, t, over = {}) => [init(Object.assign({ model: m }, over)), JSON.stringify({ type: 'result', is_error: false, result: t })].join('\n')
+  // model-a 平放；model-b 按作答目录的样子 <模型>/<卷号>.jsonl，带 meta；model-c 只有贴回的 .md；model-d init 里工具不空：c、d 都不收
+  fs.writeFileSync(path.join(ad, 'model-a.jsonl'), res('model-a', '9Z01 应期：2031-03-05 至 2031-03-07\n9Z01 结果：不成\n9Z02 应期：2031-03-05 至 2031-03-07\n**9Z05 结果：成**'))
+  fs.mkdirSync(path.join(ad, 'model-b'))
+  fs.writeFileSync(path.join(ad, 'model-b', '9Z.jsonl'), res('model-b', '9Z01 应期：期限内不发生\n9Z01 结果：成\n9Z02 应期：2031-03-05'))
+  fs.writeFileSync(path.join(ad, 'model-b', '9Z.meta.json'), JSON.stringify({ finished: '2031-03-04 06:00' }))
+  fs.writeFileSync(path.join(ad, 'model-c.md'), '9Z01 应期：2031-03-06\n9Z01 结果：不成')
+  fs.writeFileSync(path.join(ad, 'model-d.jsonl'), res('model-d', '9Z01 应期：2031-03-06\n9Z01 结果：不成', { tools: ['Bash'] }))
   const runsDir = path.join(TMP, 'runs'), run = 'v05-acc'
   const l = console.log; console.log = () => {}
   let r
   try { r = E.cmdV05({ _: ['v05', 'accuracy-score'], run, runsDir, answersDir: ad, key: path.join(base, 'key.md'), paper: path.join(base, 'paper.md') }) } finally { console.log = l }
   const A = r.models['model-a'], B = r.models['model-b']
-  assert(A.timing.hit === 1 && A.timing.detail.find((x) => x.id === '9Z02').why === '窗口越出期限' && A.outcome.hit === 1)
-  assert(B.timing.detail.find((x) => x.id === '9Z01').why === '答期限外' && B.timing.hit === 1 && B.outcome.hit === 0)
+  assert(A.timing.hit === 1 && A.timing.detail.find((x) => x.id === '9Z02').why === '越界' && A.outcome.hit === 1 && A.timing.marks.越界 === 1 && A.timing.marks.答不发生 === 0)
+  assert(B.timing.detail.find((x) => x.id === '9Z01').why === '答不发生' && B.timing.hit === 1 && B.outcome.hit === 0 && B.timing.marks.答不发生 === 1 && B.timing.marks.越界 === 0)
+  assert(A.timing.baselineCand1 === 0 && A.timing.cand1N === 1)  // 候选① 3.5 不含实际日；9Z02 卷面没候选不算
+  assert.deepStrictEqual(Object.keys(r.models).sort(), ['model-a', 'model-b'])
+  assert(/没有转录/.test(r.excluded['model-c'][0]) && r.excluded['model-d'].some((x) => /tools 不为空/.test(x)))
   assert.deepStrictEqual(r.recordedOnly, ['9Z05'])
+  assert(A.timing.n === 2 && A.outcome.n === 1)  // 陪衬题不进分母
+  assert(r.frozen['model-a'].ids['9Z05'].sha256 === V.sha256('9Z05 结果：成') && r.frozen['model-a'].ids['9Z05'].lines === 1 && r.frozen['model-b'].ids['9Z05'].sha256 === null)
+  assert(r.frozen['model-b'].transcript === path.join('model-b', '9Z.jsonl') && r.frozen['model-b'].finished === '2031-03-04 06:00' && /^[0-9a-f]{64}$/.test(r.frozen['model-a'].transcriptSha256))
+  // 结果表期限和卷面不一致：停
+  fs.writeFileSync(path.join(base, 'key2.md'), key.replace('2031-03-09', '2031-03-08'))
+  assert.throws(() => E.cmdV05({ _: ['v05', 'accuracy-score'], run, runsDir, answersDir: ad, key: path.join(base, 'key2.md'), paper: path.join(base, 'paper.md') }), /期限 2031-03-08，卷面 2031-03-09/)
   const sj = fs.readFileSync(path.join(runsDir, run, 'accuracy', 'score.json'), 'utf8')
-  assert(!/2031-03-06|2031-03-05/.test(sj), 'score.json 不该带实际日子或答案')
+  assert(!/2031-03-06|2031-03-05|结果：成/.test(sj), 'score.json 不该带实际日子或答案')
+  const pv = JSON.parse(fs.readFileSync(path.join(runsDir, run, 'accuracy', 'answers.private.json'), 'utf8'))
+  assert.deepStrictEqual(pv.recordedOnlyLines['model-a'], ['9Z05 结果：成'])
   // 报告一节：标“只供参考”、每个模型标“参考”、列格式不合和越界，不带实际日子
   const md = E.accuracyMarkdown(JSON.parse(sj)).join('\n')
-  assert(/## 准确分（真实卦例，只供参考）/.test(md) && /不进排名，不和主分合成/.test(md) && /\| model-a \| 1／2 \|/.test(md) && /\| 参考 \|/.test(md) && /9Z02 应期：窗口越出期限/.test(md) && /1 题结果未出/.test(md) && !/2031-03-0[56]/.test(md), md)
+  assert(/## 准确分（真实卦例，只供参考）/.test(md) && /不进排名，不和主分合成/.test(md) && /\| model-a \| 1／2 \| \d+ \| [-+]?\d+ \| 0／1 \|/.test(md) && /照抄候选①/.test(md) && /\| 参考 \|/.test(md) && /model-a 9Z02 应期：越界/.test(md) && /model-b 应期：答不发生 1/.test(md) && /model-a 应期：越界 1/.test(md) && /不收的答卷/.test(md) && /model-d：隔离/.test(md) && /答案已冻结/.test(md) && /1 题结果未出/.test(md) && !/2031-03-0[56]/.test(md), md)
   assert.throws(() => E.cmdV05({ _: ['v05', 'accuracy-score'], run, runsDir, answersDir: ad, key: path.join(base, 'paper.md'), paper: path.join(base, 'paper.md') }), /找不到“评分程序用的结果表”/)
 })
 // ── 模拟检验（7.6）──

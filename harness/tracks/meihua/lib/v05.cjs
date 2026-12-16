@@ -492,16 +492,19 @@ function scoreAccuracy(answersByModel, results, cfg = {}) {
     for (const id of ids) if (results[id][k] !== undefined) cnt[results[id][k]] = (cnt[results[id][k]] || 0) + 1
     majority[k] = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || null
   }
-  // 结果表可带 deadline（盘面“N 日内（到…）”的最后一天）：窗口须全在 起卦当天..deadline 内，越界记 0；答“期限内不发生”记 0
+  // 结果表带 deadline（期限最后一天，结果表 deadline 字段）：窗口须全在 起卦当天..deadline 内，越出一天也记 0、标“越界”；答“期限内不发生”记 0、标“答不发生”，两种分开计数（accuracy-key 第 8 节）
+  // 格式不合（窗口超过 3 天、两个窗口、写不成日期、重复作答）：该项记 0、标“格式不合”，其他项照常对分
   const hitTiming = (ans, r) => {
-    if (ans && ans.none) return { hit: 0, why: '答期限外' }
+    if (ans && ans.none) return { hit: 0, why: '答不发生' }
     if (!ans || typeof ans !== 'object') return { hit: 0, why: '格式不合' }
     const a = iso(ans.from), b = iso(ans.to || ans.from)
     if (!a || !b || b < a) return { hit: 0, why: '格式不合' }
-    if (dayDiff(a, b) + 1 > C.timingMaxWidthDays) return { hit: 0, why: `窗口 ${dayDiff(a, b) + 1} 天，超过 ${C.timingMaxWidthDays} 天` }
-    if (r.deadline && (a < r.castDate || b > r.deadline)) return { hit: 0, why: '窗口越出期限' }
+    if (dayDiff(a, b) + 1 > C.timingMaxWidthDays) return { hit: 0, why: '格式不合', note: `窗口 ${dayDiff(a, b) + 1} 天，超过 ${C.timingMaxWidthDays} 天` }
+    if (r.deadline && (a < r.castDate || b > r.deadline)) return { hit: 0, why: '越界' }
     return { hit: a <= r.timing && r.timing <= b ? 1 : 0 }
   }
+  // cand1 基准：照抄盘面候选①（结果表项带 cand1: { from, to }，由卷面读出），只报数
+  const cand1Hit = (r) => (r.cand1 && iso(r.cand1.from) ? (r.cand1.from <= r.timing && r.timing <= (r.cand1.to || r.cand1.from) ? 1 : 0) : null)
   const baseHit = (k, r) => (k === 'timing' ? (dayDiff(r.castDate, r.timing) >= 0 && dayDiff(r.castDate, r.timing) < C.timingBaselineDays ? 1 : 0) : r[k] === majority[k] ? 1 : 0)
   const valid = { outcome: ['成', '不成'], should: ['是', '否'] }
   const out = {}
@@ -509,15 +512,19 @@ function scoreAccuracy(answersByModel, results, cfg = {}) {
     out[m] = {}
     for (const k of kinds) {
       const items = ids.filter((id) => results[id][k] !== undefined)
-      let hit = 0, base = 0
+      let hit = 0, base = 0, c1 = 0, c1n = 0
+      const marks = { 格式不合: 0, 答不发生: 0, 越界: 0 }
       const detail = items.map((id) => {
         const r = results[id], ans = (A[id] || {})[k]
         const h = k === 'timing' ? hitTiming(ans, r) : valid[k].includes(ans) ? { hit: ans === r[k] ? 1 : 0 } : { hit: 0, why: '格式不合' }
         hit += h.hit; const bh = baseHit(k, r); base += bh
-        return Object.assign({ id, base: bh }, h, k === 'timing' && ans && ans.hour ? { hour: ans.hour } : {})
+        if (h.why) marks[h.why] = (marks[h.why] || 0) + 1
+        const ch = k === 'timing' ? cand1Hit(r) : null
+        if (ch !== null) { c1 += ch; c1n++ }
+        return Object.assign({ id, base: bh }, ch !== null ? { cand1: ch } : {}, h, k === 'timing' && ans && ans.hour ? { hour: ans.hour } : {})
       })
       const reference = !!C.reference[k] || items.length < C.referenceBelow
-      out[m][k] = { n: items.length, hit, baseline: base, diff: hit - base, reference, rankable: !reference, detail }
+      out[m][k] = Object.assign({ n: items.length, hit, baseline: base, diff: hit - base, reference, rankable: !reference, marks }, c1n ? { baselineCand1: c1, cand1N: c1n } : {}, { detail })
     }
   }
   return { config: C, kinds, majority, models: out }
@@ -552,18 +559,22 @@ function parseAccuracyAnswers(text) {
   }
   return { answers, problems }
 }
-// 盘面期限：卷面每题“## 题号”下的“起卦：YYYY-MM-DD”和“应期（日）：N 日内（到 M 月 D 日）”→ { 题号: { castDate, deadline } }
+// 盘面期限和候选①：卷面每题“## 题号”下的“起卦：YYYY-MM-DD”和“应期（日）：N 日内（到 M 月 D 日）；候选按 PB 排名：① M.D–M.D …”
+// → { 题号: { castDate, deadline, cand1? } }。deadline 取“到 M 月 D 日”（卷面没写就按起卦日加 N 天）；月份小于起卦月的算下一年
 function accuracyDeadlines(paperText) {
   const out = {}
   const parts = String(paperText).split(/^## /m).slice(1)
   for (const p of parts) {
     const id = (/^([0-9]*[A-Z]+\d+)/.exec(p) || [])[1]
     const cast = (/起卦：(\d{4})-(\d{2})-(\d{2})/.exec(p) || [])
-    const lim = /应期（日）：(\d+) 日内/.exec(p)
+    const lim = /应期（日）：(\d+) 日内(?:（到 (\d+) 月 (\d+) 日）)?/.exec(p)
     if (!id || !cast[1] || !lim) continue
     const castDate = `${cast[1]}-${cast[2]}-${cast[3]}`
-    const d = new Date(Date.parse(castDate + 'T00:00:00Z') + Number(lim[1]) * 86400000).toISOString().slice(0, 10)
+    const md = (mo, d) => `${Number(mo) < Number(cast[2]) ? Number(cast[1]) + 1 : cast[1]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    const d = lim[2] ? md(lim[2], lim[3]) : new Date(Date.parse(castDate + 'T00:00:00Z') + Number(lim[1]) * 86400000).toISOString().slice(0, 10)
     out[id] = { castDate, deadline: d }
+    const c = /①\s*(\d{1,2})\.(\d{1,2})(?:\s*[–—-]\s*(?:(\d{1,2})\.)?(\d{1,2}))?/.exec(p.slice(lim.index))
+    if (c) out[id].cand1 = { from: md(c[1], c[2]), to: c[4] ? md(c[3] || c[1], c[4]) : md(c[1], c[2]) }
   }
   return out
 }
