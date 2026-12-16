@@ -1,0 +1,233 @@
+{
+  "version": "v0.5",
+  "status": "DRAFT 2026-12-16, not frozen. Freeze = git commit of this file, which must precede the first v0.5 answer import (PLAN-v0.5 5.3). Numbers below are final once committed; no edits after the first answer.",
+  "first_batch": {
+    "models": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5"
+    ],
+    "condition": "no skill, paper rules only (SKILL-web v0.5), Claude Code CLI isolated per PLAN-v0.5 appendix B",
+    "questions": 60,
+    "answers_per_question": 1,
+    "answers_total": 180,
+    "note": "claude-fable-5-2 not tested in v0.5 (decided 12-16)"
+  },
+  "primary_family": {
+    "description": "first batch, all pairwise main-score comparisons, paired by item",
+    "comparisons": [
+      "claude-opus-5-5 - claude-sonnet-5-5",
+      "claude-opus-5-5 - claude-haiku-5-5",
+      "claude-sonnet-5-5 - claude-haiku-5-5"
+    ],
+    "k": 3,
+    "correction": "Holm",
+    "separator": "comparisons are written 'model - model' with a space on both sides (model IDs contain '-')"
+  },
+  "later_families": {
+    "rule": "each model added later (or a same-day batch of m models) forms its own family, compared only with models already on the board; k = m x listed + m(m-1)/2; Holm within the family; earlier families are never recomputed (PLAN 7.2)"
+  },
+  "primary_metrics": [
+    {
+      "name": "main_score",
+      "definition": "rubric points score by STANDARD v0.5 formula (100 x R - 3 x general errors, misread capped at 40)",
+      "source": "dual judges, A scheme (see scoring)",
+      "direction": "higher is better"
+    }
+  ],
+  "program_metrics": [
+    {
+      "name": "misread_rate",
+      "unit": "percentage points of items with a misread board, program-detected only",
+      "direction": "lower is better"
+    },
+    {
+      "name": "declaration_pass_rate",
+      "unit": "percentage points of items whose declaration line passes program check",
+      "direction": "higher is better"
+    }
+  ],
+  "secondary_metrics": [
+    {
+      "name": "checklist_score",
+      "items": "rubric items of type 原书 / 规范"
+    },
+    {
+      "name": "judgement_score",
+      "items": "rubric items of type 处境"
+    }
+  ],
+  "min_meaningful_difference": {
+    "main_score_points": 5,
+    "misread_rate_pp": 5
+  },
+  "interval": {
+    "method": "paired differences per item; paired questions resampled as whole pairs (blocks); bootstrap-t (pbbench lib/v05.cjs bootT)",
+    "resamples": 10000,
+    "seed": 20261215,
+    "level": "95% two-sided, Holm-adjusted within each family (first batch k=3)",
+    "pairs_source": "paired.group of each question in the frozen exam question set (exam-v05.json, PBB_EXAM_SET); 4 pairs; no paired_questions field here",
+    "note": "this is the method the PLAN 7.6 simulation actually validated (selftest-v05 simulate uses the same bootT); the report reads 'bootstrap-t' in this field and switches to it"
+  },
+  "rank_interval": {
+    "method": "item resampling (pairs as blocks), rank of each model per resample, 95% percentile interval",
+    "resamples": 10000,
+    "seed": 20261215
+  },
+  "wording": {
+    "lower_bound_above_mmd": "有分差，量级达标",
+    "excludes_zero_but_lower_bound_below_mmd": "有分差，量级不确定",
+    "crosses_zero": "分不开"
+  },
+  "tiering": {
+    "rule": "sort by main score descending; a model joins the current tier if it is 分不开 from any current member; opens a new tier only if separable from all members; within a tier list by score and state 档内分不开 (PLAN 7.4)",
+    "headline": "tiers, not single ranks"
+  },
+  "resolution": {
+    "selected_row": "Claude vs Claude, single pass",
+    "paired_sd": 21.9,
+    "paired_sd_source": "v0.3 measured paired SD 16.3 (Claude vs Claude, two-pass averages) plus the measured same-item two-pass noise (RMS 14.6) added back as variance: sqrt(16.3^2 + 14.6^2) = 21.9 (PLAN 7.3, reviewed 12-15)",
+    "questions": 60,
+    "k": 3,
+    "alpha_two_sided": 0.05,
+    "power": 0.8,
+    "formula": "MDD = (z_{1 - alpha/(2k)} + z_{power}) x SD / sqrt(questions); normal approximation",
+    "z_values": {
+      "z_1_minus_alpha_over_2k": 2.394,
+      "z_power": 0.8416
+    },
+    "minimum_detectable_difference": 9.1,
+    "check": "same formula gives 9.8 for k=6 and 10.7 for k=15, matching the PLAN 7.3 table",
+    "note": "PLAN 7.3 table has only k=6 and k=15 columns; k=3 computed here (9.15, reported 9.1). t distribution about 2-3% larger"
+  },
+  "simulation_check": {
+    "spec": "1000 groups, paired SD about 18, pairs resampled as blocks; criteria: coverage of true +5 in 93-97%; family-wise false 有分差 rate with all true diffs 0 at most 5%",
+    "result": "PLAN 7.6 run 12-15: 1000 groups x 3 seeds FWER 5.2/4.7/4.8%, 4000 groups 5.1%, 20000 groups 4.91% (about +-0.15), coverage 94.6%; judged pass"
+  },
+  "scoring": {
+    "scheme": "A: both judges score every rubric item (reading, situation, negative), plus misread yes/no and direction-deviation reason; every disagreement goes to a blind third-party ruling; score follows the ruling, agreed items follow the agreed verdict",
+    "judges": [
+      "sonnet",
+      "opus"
+    ],
+    "main_judge": "sonnet",
+    "single_judge_raw_score": "sonnet (kept in the report as the single-judge column)",
+    "blind_ruling": "packet shows quotes only, X/Y randomised per item; at most 60 disputes per batch (dual-pack --batch-max 60)",
+    "not_dual_compared": "general-error count, against_source and E come from the main judge only",
+    "pending_rule": "unruled disputes: items and direction follow the main judge, misread follows 'either judge' ; report is marked 盲裁还没做完 and is not final",
+    "judge_channel": "Claude Code subagents launched from the PB dev main session (model sonnet / opus), Max subscription, Read and Write only, 6 answers per agent"
+  },
+  "length_count": {
+    "rule": "answer length = characters of 【断语】 (plus 【卡片】, absent in web-short) after removing all whitespace; punctuation and basis numbers count; the final 【读盘声明】 line (体=…｜用=…) is NOT counted",
+    "source": "pbbench answerLength (same as v0.3)",
+    "use": "length-adjusted score as sensitivity analysis only; main score never length-adjusted"
+  },
+  "judge_gates": {
+    "review": {
+      "applies": "scheme A: every answer is judged by both judges, so review metrics are computed on the full set, not on a sample",
+      "metrics": [
+        "per-item agreement with CI",
+        "kappa",
+        "per-answer score difference sonnet - opus with CI",
+        "pairwise wording flips"
+      ],
+      "agreement_ci_low": 0.95,
+      "mean_diff_abs_max": 3,
+      "no_wording_flip": true,
+      "on_fail": "report it; the rule 'switch the model to full dual judging' (PLAN 6.1, section 8) does not apply under scheme A"
+    },
+    "isolated_rejudge": {
+      "per_batch": 10,
+      "gate": "agreement not below the inter-judge agreement"
+    },
+    "anchor": {
+      "answers": 30,
+      "stratified_by": "model",
+      "gate_per_item_agreement": 0.95,
+      "on_fail": "the new model stops being listed; report to the maintainer"
+    },
+    "human_blind": {
+      "answers": 30,
+      "non_claude_min": 10,
+      "retest": 10,
+      "retest_gap_days_min": 7,
+      "per_item_agreement_point": "at least min(0.85, self-retest agreement)",
+      "per_item_agreement_ci_low": "at least that value minus 5 pp",
+      "overall_spearman_ci_low": 0.4,
+      "overall_score": "1-5 usefulness, secondary only"
+    }
+  },
+  "self_preference": {
+    "a_judge_by_family": {
+      "data": "dual-judged set",
+      "statistic": "mean (main - review) on Claude answers minus on non-Claude answers",
+      "role": "auxiliary"
+    },
+    "b_human": {
+      "data": "the 30 human-blind answers",
+      "statistic": "(judge - human) Claude group minus non-Claude group, 95% CI",
+      "on_ci_excludes_zero": "mark all web-vs-Claude comparisons 可能含评委偏好"
+    },
+    "c_same_family_cross": {
+      "data": "full dual-judged scores, no extra judging",
+      "statistics": [
+        "on claude-sonnet-5-5 answers: sonnet judge - opus judge",
+        "on claude-opus-5-5 answers: opus judge - sonnet judge"
+      ],
+      "test": "paired-by-item sign-flip permutation test, one-sided (difference > 0), each statistic separately",
+      "permutations": 10000,
+      "seed": 20261215,
+      "alpha_one_sided": 0.05,
+      "conclusion": "say 评委偏向自己那档 only if both statistics are significant",
+      "limits": "cannot detect a preference shared by the whole Claude family; haiku cannot be checked this way (it is not a judge)"
+    }
+  },
+  "sampling": {
+    "algorithm": "candidates sorted by answer_id; each scored by sha256(seed_string + ':' + answer_id); ascending; take the first k within each stratum",
+    "exclude_first": "answers void under PLAN 8 (isolation void without a successful -r2), missing papers, web answers with search on",
+    "no_resample": "lists are never redrawn; later voids are not replaced (except human blind page, see below)",
+    "isolated_rejudge": {
+      "batch": "one judging run (one import batch)",
+      "per_batch": 10,
+      "seed": "20261215-1:iso:<batch>"
+    },
+    "anchor": {
+      "unit": "one answer (one model x one question), answer_id = system/id#repeat, from the first batch",
+      "n": 30,
+      "strata": "model",
+      "allocation": "proportional to stratum size (floor), at least 2 per stratum (all if fewer), remainder one by one to larger strata (ties by model name); if minimums push the total over 30, take back from the largest strata",
+      "keep_zero_scored": true,
+      "seed": "20261215-2",
+      "program": "pbbench v05 anchor-sample (lib/v05.cjs sampleAnchors)",
+      "expected_allocation": "3 models x 60 answers: 10 per model"
+    },
+    "human_blind": {
+      "n": 30,
+      "families": {
+        "Claude": 15,
+        "non-Claude": 15
+      },
+      "score_bands": "within each family sort by main score and split into thirds",
+      "per_model_cap": "at most half of a family stratum",
+      "keep_zero_scored": true,
+      "retest": {
+        "n": 10,
+        "per_family": 5,
+        "seed": "20261215-3:retest"
+      },
+      "replace_rule": "a problem answer found when building the blind page is replaced by the next one in the same order",
+      "seed": "20261215-3"
+    },
+    "archive": "sampling script sha256 and output lists stored under v0.5/sampling/",
+    "review_note": "no review sample under scheme A (all answers dual-judged); review metrics on the full set"
+  },
+  "repeat_answers": {
+    "rule": "one pass per question; no stability flag possible (PLAN 7.5)"
+  },
+  "limitations": [
+    "每题只答一遍，区间只包含题目抽样带来的误差，不包含同一模型重答的波动。",
+    "评委只有 Claude（sonnet、opus），查不出整个 Claude 家族共同的偏好。",
+    "人工盲评者参与制定了标准，检验的是评委有没有照标准判，不是第三方对标准本身的认可。"
+  ],
+  "ranking": "pairwise table uses paired differences only; no ranking by overlapping intervals"
+}

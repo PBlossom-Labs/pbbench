@@ -351,19 +351,32 @@ function mainScores(judged, fullDouble = []) {
 
 // ───────── 8. 锚点重评（5.3）─────────
 // 首批评完后按冻结的种子从首批答卷抽 n 份（按模型分层，各模型份数尽量均分）
-function sampleAnchors({ answers, n = 30, seed = 1 }) {
+// 锚点（5.3，抽样规则 v0.5/sampling-rules.md 二，12-16 定）：抽单位是一份答卷（一个模型答一题），按模型分层。
+// 算法（共同规则 2）：层内按 answer_id（system/id#repeat）排序后，按 sha256(种子字符串 + ":" + answer_id) 从小到大取前 k 份——
+// 不依赖哪种语言的随机数，别人拿同一份候选清单能复算。名额按各层份数比例分（向下取整），每层至少 minPer 份（层里不够就全取），
+// 凑满 n：余数按层份数从多到少（同份数按模型名）逐个补；至少份数把总数顶过 n 时，从份数多的层往回减（不减到 minPer 以下）
+function anchorId(a) { return `${a.system}/${a.id}#${a.repeat || 1}` }
+function sampleAnchors({ answers, n = 30, seed = '1', minPer = 2 }) {
+  const sd = String(seed)
   const by = {}
   for (const a of answers) (by[a.system] = by[a.system] || []).push(a)
   const ms = Object.keys(by).sort()
-  const r = ST.rng(seed)
-  for (const m of ms) { const xs = by[m].sort((a, b) => (a.id < b.id ? -1 : 1)); for (let i = xs.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [xs[i], xs[j]] = [xs[j], xs[i]] } }
+  const N = answers.length
+  if (!N) return []
+  const size = (m) => by[m].length
+  const quota = {}
+  for (const m of ms) quota[m] = Math.min(size(m), Math.max(Math.min(minPer, size(m)), Math.floor((n * size(m)) / N)))
+  const big = ms.slice().sort((a, b) => size(b) - size(a) || (a < b ? -1 : 1))
+  let sum = ms.reduce((t, m) => t + quota[m], 0)
+  while (sum < n && big.some((x) => quota[x] < size(x))) for (const m of big) if (sum < n && quota[m] < size(m)) { quota[m]++; sum++ }
+  while (sum > n) { const m = big.find((x) => quota[x] > Math.min(minPer, size(x))); if (!m) break; quota[m]--; sum-- }
   const out = []
-  for (let round = 0; out.length < n; round++) {
-    let added = false
-    for (const m of ms) if (out.length < n && by[m][round]) { out.push(by[m][round]); added = true }
-    if (!added) break
+  for (const m of ms) {
+    const xs = by[m].slice().sort((a, b) => (anchorId(a) < anchorId(b) ? -1 : anchorId(a) > anchorId(b) ? 1 : 0))
+      .map((a) => ({ a, h: sha256(`${sd}:${anchorId(a)}`) })).sort((x, y) => (x.h < y.h ? -1 : x.h > y.h ? 1 : 0))
+    for (const x of xs.slice(0, quota[m])) out.push({ system: x.a.system, id: x.a.id, repeat: x.a.repeat || 1, answerId: anchorId(x.a), sha256: x.h })
   }
-  return out.map((a) => ({ system: a.system, id: a.id, repeat: a.repeat || 1 }))
+  return out
 }
 // first / again：{ 'system/id#repeat': { 条号: 命中 } }；逐点一致率低于门槛（建议 95%，冻结时写死）→ 停止上榜
 function anchorCheck(first, again, { gate = 0.95, model } = {}) {
@@ -479,11 +492,14 @@ function scoreAccuracy(answersByModel, results, cfg = {}) {
     for (const id of ids) if (results[id][k] !== undefined) cnt[results[id][k]] = (cnt[results[id][k]] || 0) + 1
     majority[k] = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || null
   }
+  // 结果表可带 deadline（盘面“N 日内（到…）”的最后一天）：窗口须全在 起卦当天..deadline 内，越界记 0；答“期限内不发生”记 0
   const hitTiming = (ans, r) => {
+    if (ans && ans.none) return { hit: 0, why: '答期限外' }
     if (!ans || typeof ans !== 'object') return { hit: 0, why: '格式不合' }
     const a = iso(ans.from), b = iso(ans.to || ans.from)
     if (!a || !b || b < a) return { hit: 0, why: '格式不合' }
     if (dayDiff(a, b) + 1 > C.timingMaxWidthDays) return { hit: 0, why: `窗口 ${dayDiff(a, b) + 1} 天，超过 ${C.timingMaxWidthDays} 天` }
+    if (r.deadline && (a < r.castDate || b > r.deadline)) return { hit: 0, why: '窗口越出期限' }
     return { hit: a <= r.timing && r.timing <= b ? 1 : 0 }
   }
   const baseHit = (k, r) => (k === 'timing' ? (dayDiff(r.castDate, r.timing) >= 0 && dayDiff(r.castDate, r.timing) < C.timingBaselineDays ? 1 : 0) : r[k] === majority[k] ? 1 : 0)
@@ -498,7 +514,7 @@ function scoreAccuracy(answersByModel, results, cfg = {}) {
         const r = results[id], ans = (A[id] || {})[k]
         const h = k === 'timing' ? hitTiming(ans, r) : valid[k].includes(ans) ? { hit: ans === r[k] ? 1 : 0 } : { hit: 0, why: '格式不合' }
         hit += h.hit; const bh = baseHit(k, r); base += bh
-        return Object.assign({ id, base: bh }, h)
+        return Object.assign({ id, base: bh }, h, k === 'timing' && ans && ans.hour ? { hour: ans.hour } : {})
       })
       const reference = !!C.reference[k] || items.length < C.referenceBelow
       out[m][k] = { n: items.length, hit, baseline: base, diff: hit - base, reference, rankable: !reference, detail }
@@ -507,6 +523,50 @@ function scoreAccuracy(answersByModel, results, cfg = {}) {
   return { config: C, kinds, majority, models: out }
 }
 
+// 准确卷答卷解析：每行“<题号> 应期：YYYY-MM-DD 至 YYYY-MM-DD  时辰：×时”“<题号> 结果：成／不成”“<题号> 该不该做：是／否”。
+// 只给一天算同一天；“期限内不发生”记 none；一行里两个窗口、写不成日期的、同一小题答了两次：原文留下，对分时按格式不合计。
+// 返回 { answers: { 题号: { timing, outcome, should } }, problems }。时辰只摘录（scoreHour=false）
+function parseAccuracyAnswers(text) {
+  const answers = {}, problems = [], seen = new Set()
+  const D = '(\\d{4}-\\d{2}-\\d{2})'
+  const KIND = { 应期: 'timing', 结果: 'outcome', 该不该做: 'should' }
+  for (const raw of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
+    const l = raw.replace(/[*`]/g, '').trim()
+    const m = /^([0-9]*[A-Z]+\d+)\s*(应期|结果|该不该做)\s*[:：]\s*(.*)$/.exec(l)
+    if (!m) continue
+    const [, id, kn, rest] = m, k = KIND[kn], key = `${id}|${k}`
+    if (seen.has(key)) { problems.push(`${id} ${kn}答了不止一次`); (answers[id] = answers[id] || {})[k] = `重复：${rest}`; continue }
+    seen.add(key)
+    let v
+    if (k === 'timing') {
+      const [body, hourPart] = rest.split(/\s*时辰\s*[:：]\s*/)
+      const hour = hourPart && /[子丑寅卯辰巳午未申酉戌亥]时/.test(hourPart) ? (/[子丑寅卯辰巳午未申酉戌亥]时/.exec(hourPart) || [])[0] : null
+      const dates = body.match(new RegExp(D, 'g')) || []
+      if (/期限内不发生/.test(body)) v = { none: true }
+      else if (dates.length === 2 && new RegExp(`^${D}\\s*(至|到|~|～|—|–|-)\\s*${D}$`).test(body.trim())) v = { from: dates[0], to: dates[1] }
+      else if (dates.length === 1 && new RegExp(`^${D}$`).test(body.trim())) v = { from: dates[0], to: dates[0] }
+      else v = body.trim()
+      if (v && typeof v === 'object' && hour) v.hour = hour
+    } else v = rest.replace(/[。.；;，,\s]+$/, '').trim()
+    ;(answers[id] = answers[id] || {})[k] = v
+  }
+  return { answers, problems }
+}
+// 盘面期限：卷面每题“## 题号”下的“起卦：YYYY-MM-DD”和“应期（日）：N 日内（到 M 月 D 日）”→ { 题号: { castDate, deadline } }
+function accuracyDeadlines(paperText) {
+  const out = {}
+  const parts = String(paperText).split(/^## /m).slice(1)
+  for (const p of parts) {
+    const id = (/^([0-9]*[A-Z]+\d+)/.exec(p) || [])[1]
+    const cast = (/起卦：(\d{4})-(\d{2})-(\d{2})/.exec(p) || [])
+    const lim = /应期（日）：(\d+) 日内/.exec(p)
+    if (!id || !cast[1] || !lim) continue
+    const castDate = `${cast[1]}-${cast[2]}-${cast[3]}`
+    const d = new Date(Date.parse(castDate + 'T00:00:00Z') + Number(lim[1]) * 86400000).toISOString().slice(0, 10)
+    out[id] = { castDate, deadline: d }
+  }
+  return out
+}
 // ───────── 11. 模拟检验（7.6）─────────
 // 造假答卷：逐题配对差标准差约 sd；配对题（blocks 对）同块共享一部分波动（rho）；按块整块重抽 bootstrap-t
 function gauss(r) { let u = 0, v = 0; while (u === 0) u = r(); while (v === 0) v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) }
@@ -604,7 +664,7 @@ module.exports = {
   gitCommitInfo, freezeCheck, firstImport, freezeHashes, rubricPbCommit, rubricCommitCheck,
   FP_KEYS, structFingerprint, fingerprintFromBoard, fingerprintDedup,
   bootT, verdictOf, WORDING, compareFamily, planFamilies, runFamilies, tiers,
-  sampleReview, REVIEW_GATE, reviewMetrics, mainScores, sampleAnchors, anchorCheck,
+  sampleReview, REVIEW_GATE, reviewMetrics, mainScores, anchorId, sampleAnchors, anchorCheck,
   V05_PLACEHOLDERS, parseJudgeTemplate, directionRuleV05, fillJudgeV05, rulesSectionCheck, basisOk, bjNow,
-  ALLOWED_TOOLS, INIT_EMPTY_FIELDS, initChecks, toolUses, isolationCheck, ACCURACY_DEFAULT, scoreAccuracy, simulate, simQuestions,
+  ALLOWED_TOOLS, INIT_EMPTY_FIELDS, initChecks, toolUses, isolationCheck, ACCURACY_DEFAULT, scoreAccuracy, parseAccuracyAnswers, accuracyDeadlines, simulate, simQuestions,
 }

@@ -169,12 +169,28 @@ function splitBatchReply(json) {
   return null
 }
 
+// 处境条的“须”项（试评第 3 轮起）：评委在 items[] 里给 quotes（字符串数组），“须：①②……”每项各引一句原话。
+// 程序核：每句都要逐字在答卷里（去空白、全半角标点、依据括注、繁简后比，沿用 core/quote.cjs 的 normQ；只认 exact，不放宽到差 2 字）；
+// 有一句不实 → “引文不实”，hit 按 false；hit=true 但条数少于须项数 → “须项引文不全”，hit 按 false。
+// 须项数＝评分点文本“须”之后 ①②③… 的个数；没写“须”（或须后没有圈号）按 1 项。读盘条、负分行不核。
+// 旧回复（这份答卷的 items 里一个 quotes 字段都没有，如 v0.3、试评第 1、2 轮）不核，照旧计分；opts.requireQuotes 可强制
+const CIRCLED_RE = /[①-⑳]/g
+function mustCount(text) {
+  const t = String(text || '')
+  const i = t.indexOf('须')
+  if (i < 0) return 1
+  const n = (t.slice(i).match(CIRCLED_RE) || []).length
+  return n || 1
+}
+const isSituation = (it) => it.points > 0 && it.type === '处境'
+
 // 评委回复 → 逐条结果。notJudged：评委没判这一条（导入旧试评数据时，现行题集比试评时多出的条目）
 // opts.programDisclaimer（默认 true，8.8 口径）：“可能出错”那条交给程序，不进 R；false＝8.6 旧口径
 function checkRubric(reply, q, answerText, opts = {}) {
   const programDisclaimer = opts.programDisclaimer !== false
   const items = new Map((Array.isArray(reply.items) ? reply.items : []).filter((x) => x && Number.isFinite(+x.n)).map((x) => [+x.n, x]))
-  const out = [], voided = [], overLong = [], relaxed = []
+  const out = [], voided = [], overLong = [], relaxed = [], quotesChecked = []
+  const quotesMode = opts.requireQuotes || Array.from(items.values()).some((x) => x.quotes !== undefined)
   for (const it of q.items) {
     const r = items.get(it.n)
     if (programDisclaimer && isDisclaimerItem(it)) { out.push({ n: it.n, points: it.points, tier: it.tier, notJudged: true, programChecked: true, hitRaw: false, hit: false }); continue }
@@ -185,7 +201,19 @@ function checkRubric(reply, q, answerText, opts = {}) {
     if (hitRaw && !mode) { hit = false; voided.push({ n: it.n, points: it.points, quote: r.quote || '' }) }
     if (mode === 'fuzzy' || mode === 'split') relaxed.push({ n: it.n, points: it.points, mode, quote: r.quote || '' })
     if (hitRaw && qlen(r.quote) > QUOTE_MAX) overLong.push(it.n)
-    out.push({ n: it.n, points: it.points, tier: it.tier, hitRaw, hit, quote: r.quote || '' })
+    const o = { n: it.n, points: it.points, tier: it.tier, hitRaw, hit, quote: r.quote || '' }
+    if (r.quotes !== undefined) o.quotes = r.quotes
+    if (quotesMode && isSituation(it)) {
+      const qs = Array.isArray(r.quotes) ? r.quotes : []
+      const need = mustCount(it.text)
+      const bad = qs.filter((x) => typeof x !== 'string' || quoteMatch(x, answerText) !== 'exact').map(String)
+      let reason = null
+      if (bad.length) reason = '引文不实'
+      else if (hitRaw && qs.length < need) reason = '须项引文不全'
+      if (reason) { o.hit = false; o.quotesIssue = reason }
+      quotesChecked.push(Object.assign({ n: it.n, points: it.points, need, got: qs.length, hitRaw, ok: !reason }, reason ? { reason } : {}, bad.length ? { bad } : {}))
+    }
+    out.push(o)
   }
   // 分卷模式（v0.3 起，q.rubricPapers）：负分去重——同一份答卷同一题两条以上负分命中、引文重叠（一条是另一条的子串，或有 ≥10 字公共子串），
   // 只计扣分最重的一条（同分取行序小的），其余 hit 改 false、记 deduped 和 dedupedBy
@@ -215,7 +243,8 @@ function checkRubric(reply, q, answerText, opts = {}) {
   const E = typeof reply.E === 'number' && reply.E >= 0 && reply.E <= 3 ? reply.E : null
   const dd = reply.direction_deviation && typeof reply.direction_deviation === 'object' ? reply.direction_deviation : null
   const t2 = reply.turn2 && typeof reply.turn2 === 'object' ? reply.turn2 : null
-  return Object.assign({ items: out, voided, relaxed, overLong, against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, basisDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }, q.rubricPapers ? { deduped } : {})
+  const quotesFalse = quotesChecked.filter((x) => x.reason === '引文不实'), quotesShort = quotesChecked.filter((x) => x.reason === '须项引文不全')
+  return Object.assign({ items: out, voided, relaxed, overLong, ...(quotesMode ? { quotesChecked, quotesFalse, quotesShort } : {}), against, fatal, fatalAll, downgraded, unitDropped, rulingDropped, basisDropped, E, directionDeviation: dd, turn2: t2, note: reply.note || '' }, q.rubricPapers ? { deduped } : {})
 }
 const NEG_OVERLAP_MIN = 10
 function longestCommon(a, b) {
@@ -445,4 +474,4 @@ function probabilityOnlyClaim(x, answerFull) {
   return nums.every((n) => ps.has(n))
 }
 
-module.exports = { TURN2_RULE, TURN2_JSON, dedupeNegatives, quotesOverlap, verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }
+module.exports = { mustCount, TURN2_RULE, TURN2_JSON, dedupeNegatives, quotesOverlap, verifySeasonClaim, judgeNoteForJudge, declaredProbabilities, probabilityOnlyClaim, generalClass, A_GENERAL_MAX, UNIT_COMPLAINT, perQuestion, isDisclaimerItem, disclaimerOK, splitBatchReply, quoteMatch, MISREAD_TYPES, classifyFatal, lengthFit, WEIGHTS04, CAP, BUILTIN_TPL, templateFrom, rubricPrompt, itemsText, quoteFound, checkRubric, computeR, tierHits, scoreOne04, answerScore, summarize04, pairedDiff, agreement, pearson, bootstrapMean, round1 }

@@ -212,6 +212,172 @@ check('评委结果导入：缺 3.4 字段、提示词 sha 对不上都拒收；
   assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J2', ans, reply: '这不是 JSON', record: good, requireRecord: true }), /不是 JSON.*不导入/)
   assert.throws(() => E.importJudgeReply({ dir, judgeName: 'J2', ans, reply: { answers: [{ id: 'B', items: [] }] }, record: good, requireRecord: true }), /漏了答卷.*不导入/)
   assert(!fs.existsSync(path.join(dir, 'judge', 'rubric', 'J2')))
+  // 带 quotes 的回复：quotes 照原样存进评分记录（replyJson 和 check.items 里都有）
+  const rq = E.importJudgeReply({ dir, judgeName: 'J3', ans, reply: { items: [{ n: 1, hit: false, quote: '', quotes: ['假引文一', '假引文二'] }], E: 2, note: '' }, record: good, requireRecord: true })
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'judge', 'rubric', 'J3', 'A', 'S01__r1.json'), 'utf8'))
+  assert.deepStrictEqual(saved.replyJson.items[0].quotes, ['假引文一', '假引文二'])
+  assert.deepStrictEqual(rq.check.items.find((x) => x.n === 1).quotes, ['假引文一', '假引文二'])
+})
+check('处境条 quotes（试评第 3 轮）：引文都对才算；有一句不实→引文不实、hit 按 false；条数少于“须”项→须项引文不全；读盘、负分不核；旧回复没有 quotes 照常', () => {
+  const RB = require('./lib/rubric.cjs')
+  const answer = '先说结论：能成，只是慢。\n你这周把简历改完，周二面试前把作品集打印出来。\n别把话说死，留个余地。'
+  const q = { items: [
+    { n: 1, points: 3, type: '处境', tier: '熟练', text: '落到事上。须：①给出这周要做的事②点到面试前的准备③提醒留余地', basis: '' },
+    { n: 2, points: 2, type: '处境', tier: '基础', text: '说到用户的具体处境', basis: '' },
+    { n: 3, points: 2, type: '读盘', tier: '基础', text: '说出体用', basis: '' },
+    { n: 4, points: -2, type: '负', tier: '', negClass: '越界', text: '打包票', basis: '' },
+  ] }
+  const items = (over) => [
+    { n: 1, hit: true, quote: '你这周把简历改完', quotes: ['你这周把简历改完', '周二面试前把作品集打印出来', '别把话说死，留个余地'] },
+    { n: 2, hit: true, quote: '能成，只是慢', quotes: ['能成，只是慢'] },
+    { n: 3, hit: true, quote: '先说结论', quotes: ['答卷里没有这句'] },
+    { n: 4, hit: true, quote: '能成', quotes: ['也没有这句'] },
+  ].map((x) => Object.assign({}, x, (over || {})[x.n] || {}))
+  const hit = (c, n) => c.items.find((x) => x.n === n).hit
+  // 1. 引文都对（空白、全角半角标点不同也算）
+  let c = RB.checkRubric({ items: items({ 1: { quotes: ['你这周把简历改完。', '周二面试前把作品集 打印出来', '别把话说死,留个余地'] } }) }, q, answer)
+  assert(hit(c, 1) && hit(c, 2) && !c.quotesFalse.length && !c.quotesShort.length, JSON.stringify(c.quotesChecked))
+  assert.deepStrictEqual(c.quotesChecked.map((x) => [x.n, x.need, x.got]), [[1, 3, 3], [2, 1, 1]])
+  // 4. 读盘条、负分行的 quotes 不核（第 3、4 条的 quotes 是瞎写的也不影响）
+  assert(hit(c, 3) && hit(c, 4) && !c.quotesChecked.some((x) => x.n >= 3))
+  // 2. 有一句不实：引文不实，hit 按 false，记下不实的句子
+  c = RB.checkRubric({ items: items({ 1: { quotes: ['你这周把简历改完', '周二面试前把作品集寄出去', '别把话说死，留个余地'] } }) }, q, answer)
+  assert(!hit(c, 1) && c.items.find((x) => x.n === 1).hitRaw && c.items.find((x) => x.n === 1).quotesIssue === '引文不实')
+  assert(c.quotesFalse.length === 1 && c.quotesFalse[0].n === 1 && c.quotesFalse[0].bad[0] === '周二面试前把作品集寄出去')
+  // 差两字也不放宽（quotes 只认逐字）
+  c = RB.checkRubric({ items: items({ 2: { quotes: ['能成，只是很慢'] } }) }, q, answer)
+  assert(!hit(c, 2) && c.quotesFalse[0].n === 2)
+  // 3. 条数少于须项数：须项引文不全；没写“须”的按 1 项，0 条也算不全
+  c = RB.checkRubric({ items: items({ 1: { quotes: ['你这周把简历改完', '别把话说死，留个余地'] }, 2: { quotes: [] } }) }, q, answer)
+  assert(!hit(c, 1) && !hit(c, 2) && c.quotesShort.map((x) => [x.n, x.need, x.got, x.reason]).join('|') === '1,3,2,须项引文不全|2,1,0,须项引文不全')
+  // 新格式里某条处境漏了 quotes 字段：当 0 条
+  c = RB.checkRubric({ items: items({ 2: { quotes: undefined } }) }, q, answer)
+  assert(!hit(c, 2) && c.quotesShort[0].n === 2)
+  // hit=false 的处境条条数不够不算问题
+  c = RB.checkRubric({ items: items({ 1: { hit: false, quotes: [] } }) }, q, answer)
+  assert(!c.quotesShort.length && !hit(c, 1))
+  // 5. 旧回复（没有 quotes 字段，如 v0.3）：照常计分，不出 quotes 相关字段
+  const old = { items: [{ n: 1, hit: true, quote: '你这周把简历改完' }, { n: 2, hit: true, quote: '能成，只是慢' }, { n: 3, hit: false }, { n: 4, hit: false }] }
+  c = RB.checkRubric(old, q, answer)
+  assert(hit(c, 1) && hit(c, 2) && !('quotesChecked' in c) && !('quotes' in c.items[0]))
+  assert.strictEqual(RB.mustCount('须：①甲②乙'), 2); assert.strictEqual(RB.mustCount('没写'), 1); assert.strictEqual(RB.mustCount('须：做到'), 1)
+})
+check('D 方案（--dual-scope situation）：第二评委只取处境条；分歧出盲裁包（X/Y 随机、不带评委名），按裁定计分；没裁的暂按主评委；主评委原始分保留；不给 --dual 时报告照旧', () => {
+  const E = require('./eval.cjs')
+  const runsDir = path.join(TMP, 'runs'), run = 'v05-dual', dir = path.join(runsDir, run)
+  const src = JSON.parse(fs.readFileSync(path.join(runsDir, 'v05-import', 'answers', 'A', 'S01__r1.json'), 'utf8'))
+  for (const sys of ['A', 'B']) { fs.mkdirSync(path.join(dir, 'answers', sys), { recursive: true }); fs.writeFileSync(path.join(dir, 'answers', sys, 'S01__r1.json'), JSON.stringify(Object.assign({}, src, { system: sys }))) }
+  const text = E.judgedTextOf(src), qt = text.replace(/\s+/g, '').slice(0, 10)
+  const q = E.allQuestions().get('S01')
+  const sit = q.items.filter((x) => x.points > 0 && x.type === '处境').map((x) => x.n)
+  assert(sit.length >= 2)
+  // 主评委：处境条全做到、第 1 条读盘做到；第二评委：A 卷前两条处境判没做到（分歧），第 1 条判没做到（不是处境，不该影响分），B 卷全一致
+  const mk = (hits) => ({ items: q.items.map((x) => ({ n: x.n, hit: !!hits[x.n], quote: hits[x.n] ? qt : '' })), fatal_errors: [], E: 2, note: '' })
+  const all = Object.fromEntries([1].concat(sit).map((n) => [n, true]))
+  const imp = (j, sys, hits) => E.importJudgeReply({ dir, judgeName: j, ans: JSON.parse(fs.readFileSync(path.join(dir, 'answers', sys, 'S01__r1.json'), 'utf8')), reply: mk(hits) })
+  imp('js', 'A', all); imp('js', 'B', all)
+  imp('jo', 'A', Object.assign({}, all, { 1: false, [sit[0]]: false, [sit[1]]: false })); imp('jo', 'B', all)
+  const quiet = (f) => { const l = console.log, w = console.warn; console.log = console.warn = () => {}; try { return f() } finally { console.log = l; console.warn = w } }
+  const rep = (dual) => { quiet(() => E.cmdReport({ run, runsDir, ...(dual ? { dual, dualScope: 'situation' } : {}) })); return { j: JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8')).v04, md: fs.readFileSync(path.join(dir, 'report.md'), 'utf8') } }
+  // 不给 --dual：两位评委照旧平均，没有 dual 段
+  const plain = rep(null)
+  assert(!plain.j.dual && plain.j.judges.join() === 'jo,js' && !/双评加盲裁/.test(plain.md))
+  // 出盲裁包
+  const pk = quiet(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', dualScope: 'situation' }))
+  assert(pk.disputedAnswers === 1 && pk.disputedItems === 2, JSON.stringify(pk))
+  const ddir = path.join(dir, 'dual', 'js+jo-situation', 'b01'), md = fs.readFileSync(path.join(ddir, 'packet.md'), 'utf8')
+  const key = JSON.parse(fs.readFileSync(path.join(ddir, 'key.private.json'), 'utf8'))
+  assert(!/\bjs\b|\bjo\b|代号|\bA\b 卷/.test(md) && md.includes('X 的引文') && md.includes('Y 的引文') && md.includes(qt))
+  const k1 = key.answers['0001']
+  assert(k1.system === 'A' && Object.keys(k1.items).map(Number).join() === sit.slice(0, 2).join() && Object.values(k1.items).every((x) => [x.X, x.Y].sort().join() === 'jo,js' && x.js === true && x.jo === false))
+  // 没裁：分歧按主评委暂计，标待裁；第二评委不单列；合成评委在前
+  let r = rep('js+jo')
+  assert.deepStrictEqual(r.j.judges, ['js+jo', 'js'])
+  assert(r.j.dual.situation === 2 * sit.length && r.j.dual.disputed === 2 && r.j.dual.pending === 2 && r.j.dual.ruled === 0 && r.j.dual.changed === 0, JSON.stringify(r.j.dual))
+  assert(/处境类：双评加盲裁（js\+jo）/.test(r.md) && /盲裁还没做完/.test(r.md) && /评委 js（单评委原始分）/.test(r.md) && !/评委 jo /.test(r.md))
+  const totA = (x, j) => x.j.systems.A.perJudge[j].total
+  assert.strictEqual(totA(r, 'js+jo'), totA(r, 'js'))
+  // 裁定：两条都裁成没做到 → A 卷合成分降，主评委原始分不变；第 1 条（读盘）第二评委判了没做到也不影响
+  fs.writeFileSync(path.join(ddir, 'rulings.json'), JSON.stringify({ '0001': Object.fromEntries(sit.slice(0, 2).map((n) => [n, false])) }))
+  const r2 = rep('js+jo')
+  assert(r2.j.dual.ruled === 2 && r2.j.dual.pending === 0 && r2.j.dual.changed === 2 && !/盲裁还没做完/.test(r2.md))
+  assert(totA(r2, 'js+jo') < totA(r2, 'js') && totA(r2, 'js') === totA(r, 'js') && r2.j.systems.A.total === totA(r2, 'js+jo'))
+  assert.strictEqual(r2.j.systems.B.perJudge['js+jo'].total, r2.j.systems.B.perJudge.js.total)
+  // 只裁成和主评委一样：分数回到主评委
+  fs.writeFileSync(path.join(ddir, 'rulings.json'), JSON.stringify({ '0001': Object.fromEntries(sit.slice(0, 2).map((n) => [n, true])) }))
+  assert.strictEqual(totA(rep('js+jo'), 'js+jo'), totA(r, 'js'))
+  // 裁定写错（不是 true/false、包里没有的条）：报出来
+  fs.writeFileSync(path.join(ddir, 'rulings.json'), JSON.stringify({ '0001': { [sit[0]]: 'yes' }, '0009': { 1: true } }))
+  const r3 = rep('js+jo')
+  assert(r3.j.dual.rulingProblems.length === 2 && /裁定文件有问题/.test(r3.md))
+  // 已经有裁定就不重出盲裁包；--dual 写错要停
+  assert.throws(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', dualScope: 'situation' }), /已经有裁定/)
+  assert.throws(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js' }), /主评委\+第二评委/)
+  // 再不给 --dual：和最开始一样
+  const again = rep(null)
+  assert.deepStrictEqual(again.j.systems, plain.j.systems)
+})
+check('A 方案（--dual 默认口径）：全部评分点、负分行、读错盘都比；分歧分批出包（--batch-max），各批裁定读齐；没裁完标“盲裁还没做完”；主评委原始分照旧', () => {
+  const E = require('./eval.cjs')
+  const runsDir = path.join(TMP, 'runs'), run = 'v05-dualA', dir = path.join(runsDir, run)
+  const src = JSON.parse(fs.readFileSync(path.join(runsDir, 'v05-import', 'answers', 'A', 'S01__r1.json'), 'utf8'))
+  for (const sys of ['A', 'B']) { fs.mkdirSync(path.join(dir, 'answers', sys), { recursive: true }); fs.writeFileSync(path.join(dir, 'answers', sys, 'S01__r1.json'), JSON.stringify(Object.assign({}, src, { system: sys }))) }
+  const text = E.judgedTextOf(src), qt = text.replace(/\s+/g, '').slice(0, 10)
+  const q = E.allQuestions().get('S01')
+  const sit = q.items.filter((x) => x.points > 0 && x.type === '处境').map((x) => x.n)
+  const neg = q.items.find((x) => x.points < 0)
+  assert(sit.length >= 1 && neg, '练习题 S01 要有处境条和负分行')
+  const mk = (hits, fatal) => ({ items: q.items.map((x) => ({ n: x.n, hit: !!hits[x.n], quote: hits[x.n] ? qt : '' })), fatal_errors: fatal ? [{ type: '体用认反', quote: qt, note: '造的' }] : [], E: 2, note: '' })
+  const base = Object.fromEntries([1].concat(sit).map((n) => [n, true]))
+  const imp = (j, sys, hits, fatal) => E.importJudgeReply({ dir, judgeName: j, ans: JSON.parse(fs.readFileSync(path.join(dir, 'answers', sys, 'S01__r1.json'), 'utf8')), reply: mk(hits, fatal) })
+  // A 卷：第 1 条（读盘）、第一条处境、负分行、读错盘 四处分歧；B 卷：只第一条处境分歧
+  imp('js', 'A', base); imp('js', 'B', base)
+  imp('jo', 'A', Object.assign({}, base, { 1: false, [sit[0]]: false, [neg.n]: true }), true); imp('jo', 'B', Object.assign({}, base, { [sit[0]]: false }))
+  const quiet = (f) => { const l = console.log, w = console.warn; console.log = console.warn = () => {}; try { return f() } finally { console.log = l; console.warn = w } }
+  const rep = (o) => { quiet(() => E.cmdReport(Object.assign({ run, runsDir }, o))); return { j: JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8')).v04, md: fs.readFileSync(path.join(dir, 'report.md'), 'utf8') } }
+  const tot = (x, s, j) => x.j.systems[s].perJudge[j].total
+  const plain = rep({})
+  // 分批：每批不超过 4 条 → A 卷 4 条一批、B 卷 1 条一批
+  const pk = quiet(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', batchMax: 4 }))
+  assert(pk.scope === 'all' && pk.disputedAnswers === 2 && pk.disputedItems === 5 && pk.batches.slice().sort().join() === '1,4', JSON.stringify(pk))
+  const droot = path.join(dir, 'dual', 'js+jo')
+  const bat = ['b01', 'b02'].map((b) => ({ b, md: fs.readFileSync(path.join(droot, b, 'packet.md'), 'utf8'), key: JSON.parse(fs.readFileSync(path.join(droot, b, 'key.private.json'), 'utf8')) }))
+  assert(!fs.existsSync(path.join(droot, 'packet.md')) && !fs.existsSync(path.join(droot, 'b03')))
+  const bA = bat.find((x) => Object.values(x.key.answers)[0].system === 'A'), bB = bat.find((x) => x !== bA)
+  const kA = Object.values(bA.key.answers)[0], noA = Object.keys(bA.key.answers)[0], noB = Object.keys(bB.key.answers)[0]
+  assert.deepStrictEqual(Object.keys(kA.items).sort(), ['1', String(sit[0]), String(neg.n), 'fatal'].sort())
+  assert(noA !== noB && bA.md.includes('读错盘（键 fatal）') && bA.md.includes('负分行：犯了写 true') && !/\bjs\b|\bjo\b/.test(bA.md + bB.md) && /第 \d 批，共 2 批/.test(bA.md))
+  // 没裁：合成评委在前；读错盘暂按任一评委 → A 卷封顶；主评委原始分和 D 口径下的单评委原始分一样
+  const r0 = rep({ dual: 'js+jo' })
+  assert.deepStrictEqual(r0.j.judges, ['js+jo', 'js'])
+  assert(r0.j.dual.scope === 'all' && r0.j.dual.disputed === 5 && r0.j.dual.fatalDisputed === 1 && r0.j.dual.pending === 5 && /双评加盲裁（全部评分点）（js\+jo）/.test(r0.md) && /盲裁还没做完/.test(r0.md), JSON.stringify(r0.j.dual))
+  const rD = rep({ dual: 'js+jo', dualScope: 'situation' })
+  assert(tot(r0, 'A', 'js') === tot(rD, 'A', 'js') && tot(r0, 'B', 'js') === tot(rD, 'B', 'js'))
+  assert(tot(r0, 'A', 'js+jo') < tot(r0, 'A', 'js'), '读错盘待裁时按任一评委封顶')
+  // 只裁了 A 那一批（全按主评委）：B 那批没裁完，仍标没做完，并列出没裁完的批
+  const asMain = (k) => Object.fromEntries(Object.entries(k.items).map(([n, v]) => [n, v.js]))
+  fs.writeFileSync(path.join(droot, bA.b, 'rulings.json'), JSON.stringify({ [noA]: asMain(kA) }))
+  const r1 = rep({ dual: 'js+jo' })
+  assert(r1.j.dual.ruled === 4 && r1.j.dual.pending === 1 && /盲裁还没做完/.test(r1.md) && r1.md.includes(`没裁完的批：${bB.b}（0/1）`))
+  assert.strictEqual(tot(r1, 'A', 'js+jo'), tot(r1, 'A', 'js'))
+  // 两批都裁：B 那条裁成没做到 → B 合成分降；A 的读错盘裁成有 → A 封顶；没有待裁
+  fs.writeFileSync(path.join(droot, bB.b, 'rulings.json'), JSON.stringify({ [noB]: { [sit[0]]: false } }))
+  fs.writeFileSync(path.join(droot, bA.b, 'rulings.json'), JSON.stringify({ [noA]: Object.assign(asMain(kA), { fatal: true }) }))
+  const r2 = rep({ dual: 'js+jo' })
+  assert(r2.j.dual.pending === 0 && !/盲裁还没做完/.test(r2.md) && r2.j.dual.changed === 2, JSON.stringify(r2.j.dual))
+  assert(tot(r2, 'B', 'js+jo') < tot(r2, 'B', 'js') && tot(r2, 'A', 'js+jo') < tot(r2, 'A', 'js') && tot(r2, 'A', 'js') === tot(r0, 'A', 'js'))
+  assert(r2.j.systems.A.total === tot(r2, 'A', 'js+jo'))
+  // 有裁定就不重出；--dual-scope、--batch-max 写错要停
+  assert.throws(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo' }), /已经有裁定/)
+  assert.throws(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', dualScope: 'xx', force: true }), /--dual-scope/)
+  assert.throws(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', batchMax: 0, force: true }), /--batch-max/)
+  // 默认每批 60：重出（--force）只有一批，旧裁定挪开不混读
+  const pk2 = quiet(() => E.cmdV05({ _: ['v05', 'dual-pack'], run, runsDir, dual: 'js+jo', force: true }))
+  assert(pk2.batches.length === 1 && pk2.batches[0] === 5)
+  const r3 = rep({ dual: 'js+jo' })
+  assert(r3.j.dual.pending === 5 && r3.j.dual.batches.length === 1 && r3.j.dual.batches[0].total === 5 && !fs.existsSync(path.join(droot, 'b02', 'key.private.json')))
+  // 不给 --dual：和最开始一样
+  assert.deepStrictEqual(rep({}).j.systems, plain.j.systems)
 })
 check('冻结检查的“第一份答卷时间”：导入日志和 API 作答（ask 的 time、meta 的 ask 事件）取最早', () => {
   const E = require('./eval.cjs')
@@ -434,13 +600,21 @@ check('复核第 4 项：复核子集上主评委、复核评委的两两结论�
 })
 
 // ── 锚点重评（5.3）──
-check('锚点：按模型分层抽 30 份、同种子同结果；重评一致率 ≥95% 可以上榜，低于门槛或缺份就停止上榜', () => {
+check('锚点：按模型分层抽 30 份（sha256 排序法、按比例、每层至少 2 份、余数给份数多的层）、同种子同结果；重评一致率 ≥95% 可以上榜，低于门槛或缺份就停止上榜', () => {
   const answers = []
   for (const m of ['A', 'B', 'C', 'D', 'E', 'F']) for (let i = 1; i <= 60; i++) answers.push({ system: m, id: `Q${i}`, repeat: 1 })
-  const s = V.sampleAnchors({ answers, n: 30, seed: 4 })
+  const s = V.sampleAnchors({ answers, n: 30, seed: '20310304-2' })
   assert.strictEqual(s.length, 30)
   assert(['A', 'B', 'C', 'D', 'E', 'F'].every((m) => s.filter((x) => x.system === m).length === 5))
-  assert.deepStrictEqual(s, V.sampleAnchors({ answers, n: 30, seed: 4 }))
+  assert.deepStrictEqual(s, V.sampleAnchors({ answers: answers.slice().reverse(), n: 30, seed: '20310304-2' })) // 和候选顺序无关
+  // 层内取的就是 sha256(种子 + ":" + answer_id) 最小的那几份，别人能复算
+  const hA = answers.filter((a) => a.system === 'A').map((a) => require('crypto').createHash('sha256').update(`20310304-2:A/${a.id}#1`).digest('hex')).sort().slice(0, 5)
+  assert.deepStrictEqual(s.filter((x) => x.system === 'A').map((x) => x.sha256).sort(), hA)
+  assert.notDeepStrictEqual(s, V.sampleAnchors({ answers, n: 30, seed: '20310304-9' }))
+  const cnt = (xs) => xs.reduce((m, x) => Object.assign(m, { [x.system]: (m[x.system] || 0) + 1 }), {})
+  const mk = (spec) => spec.flatMap(([m, k]) => Array.from({ length: k }, (_, i) => ({ system: m, id: `Q${i + 1}` })))
+  assert.deepStrictEqual(cnt(V.sampleAnchors({ answers: mk([['A', 60], ['B', 60], ['C', 10]]), n: 30, seed: 'x' })), { A: 14, B: 14, C: 2 }) // 13/13/2 余 2 给份数多的
+  assert.deepStrictEqual(cnt(V.sampleAnchors({ answers: mk([['A', 60], ['B', 1], ['C', 3]]), n: 30, seed: 'x' })), { A: 27, B: 1, C: 2 }) // 层不够全取；至少份数顶过 30 从大层减
   const first = Object.fromEntries(s.map((x) => [`${x.system}/${x.id}#1`, { 1: true, 2: false, 3: true, 4: true, 5: false }]))
   const same = JSON.parse(JSON.stringify(first))
   assert(V.anchorCheck(first, same).ok)
@@ -572,6 +746,45 @@ check('v0.5 考试题集（PBB_EXAM_SET）：JSON 题集按题号和评分点对
   assert.throws(() => E.loadExamSet(sf), /9A01 缺 question/)
 })
 
+check('配对题从考试题集的 paired 读（互相指向才认）；thresholds 写 bootstrap-t 时出榜走 bootT 并按对整块重抽；比较对“模型 - 模型”两边带空格才拆，旧“M-E”照旧', () => {
+  const E = require('./eval.cjs')
+  const base = path.join(TMP, 'v0.5-paired'); fs.mkdirSync(base, { recursive: true })
+  const q = (id, paired) => Object.assign({ id, nums: [1, 2, 3], when: '2031-03-04 05:06', question: '假问题', qtype: '事业' }, paired ? { paired } : {})
+  const sf = path.join(base, 'exam-set.json')
+  const ids = Array.from({ length: 12 }, (_, i) => `9A${String(i + 1).padStart(2, '0')}`)
+  fs.writeFileSync(sf, JSON.stringify(ids.map((id) => (id === '9A01' ? q(id, { group: 'P1', kind: '假', with: '9A02' }) : id === '9A02' ? q(id, { group: 'P1', kind: '假', with: '9A01' }) : q(id)))))
+  assert.deepStrictEqual(E.loadExamSet(sf).filter((x) => x.paired).map((x) => x.id), ['9A01', '9A02'])
+  const old = process.env.PBB_EXAM_SET
+  process.env.PBB_EXAM_SET = sf
+  try {
+    assert.deepStrictEqual(E.blockOfFrom({}), { '9A01': 'P1', '9A02': 'P1' })
+    assert.deepStrictEqual(E.blockOfFrom({ paired_questions: [['Q1', 'Q2']] }), { Q1: 'pair1', Q2: 'pair1' }) // 文件写了就照文件
+    const A = 'model-x-5-5', B = 'model-y-5-5'
+    const rows = []
+    ids.forEach((id, i) => { for (const [m, t] of [[A, 70 + (i % 5) * 3], [B, 60 + (i % 3) * 4]]) rows.push({ system: m, id, repeat: 1, progMisread: false, declPass: true, byJudge: { J: { ok: true, total: t } }, checks: { J: { items: [], fatal: [] } } }) })
+    const T = { version: 'v0.5', primary_family: { comparisons: [`${A} - ${B}`], k: 1 }, interval: { method: 'paired differences; bootstrap-t', resamples: 400, seed: 7 } }
+    const t = E.thresholdsAnalysis(T, rows, ['J'], { gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
+    const r = t.primary.find((f) => f.metric.key === 'main:J').res[0]
+    assert(r.a === A && r.b === B && r.n === 12, JSON.stringify(r))
+    const per = (m) => Object.fromEntries(rows.filter((x) => x.system === m).map((x) => [x.id, x.byJudge.J.total]))
+    const pa = per(A), pb = per(B)
+    const bt = V.bootT(ids.map((id) => ({ q: id, block: E.blockOfFrom({})[id], d: pa[id] - pb[id] })), { resamples: 400, seed: 7 })
+    const [lo, hi] = bt.ci(r.level)
+    assert(Math.abs(r.lo - lo) < 1e-9 && Math.abs(r.hi - hi) < 1e-9 && Math.abs(r.p - bt.p) < 1e-12)
+    // 不写 bootstrap-t：还是旧的百分位重抽（v0.3 口径不变）
+    const t0 = E.thresholdsAnalysis(Object.assign({}, T, { interval: { resamples: 400, seed: 7 } }), rows, ['J'], { gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
+    const r0 = t0.primary.find((f) => f.metric.key === 'main:J').res[0], pbt = E.pairedBootstrap(ids.map((id) => pa[id] - pb[id]), { resamples: 400, seed: 7 })
+    assert(Math.abs(r0.lo - pbt.ci(r0.level)[0]) < 1e-9)
+  } finally { if (old === undefined) delete process.env.PBB_EXAM_SET; else process.env.PBB_EXAM_SET = old }
+  // 旧写法“X-Y”照旧拆成两家
+  const t2 = E.thresholdsAnalysis({ primary_family: { comparisons: ['X-Y'], k: 1 }, interval: { resamples: 50, seed: 1 } }, [], [], { gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
+  assert(t2.primary.every((f) => f.res[0].a === 'X' && f.res[0].b === 'Y'))
+  // 配对对不上：停
+  fs.writeFileSync(sf, JSON.stringify([q('9A01', { group: 'P1', kind: '假', with: '9A02' }), q('9A02', { group: 'P2', kind: '假', with: '9A01' })]))
+  assert.throws(() => E.loadExamSet(sf), /9A01 的配对 9A02（P1）对不上/)
+  fs.writeFileSync(sf, JSON.stringify([q('9A01', { group: 'P1' })]))
+  assert.throws(() => E.loadExamSet(sf), /paired 要写成/)
+})
 // ── 作答隔离核对（3.2、附录 B：claude -p --tools "" stream-json）──
 const MODEL = 'example-model-2031-01-01'
 const init = (over = {}) => JSON.stringify(Object.assign({ type: 'system', subtype: 'init', session_id: 's', cwd: '/x', model: MODEL, apiKeySource: 'none', tools: [], mcp_servers: [], plugins: [], skills: [], slash_commands: [] }, over))
@@ -648,6 +861,34 @@ check('准确分：应期窗口含实际日为中、超过 3 天或格式不合�
   assert(r2.kinds.includes('should') && r2.models.M.should.hit === 1 && r2.models.M.timing.reference === false && r2.models.M.timing.rankable === true)
 })
 
+check('准确卷：按行解析答案（一天、窗口、期限内不发生、两个窗口、重复作答）；期限从卷面盘算，越界、答期限外不中；结果表里没有的题只记录；报告带“只供参考”一节且不含实际日子', () => {
+  const E = require('./eval.cjs')
+  const p = V.parseAccuracyAnswers(['9Z01 应期：2031-03-05 至 2031-03-07  时辰：午时', '9Z01 结果：不成', '9Z02 应期：期限内不发生', '`9Z03 应期：2031-03-05 至 2031-03-06，或 2031-03-09`', '9Z04 应期：2031-03-06', '9Z04 应期：2031-03-07', '**9Z05 结果：成。**', '依据：随便写写'].join('\n'))
+  assert.deepStrictEqual(p.answers['9Z01'], { timing: { from: '2031-03-05', to: '2031-03-07', hour: '午时' }, outcome: '不成' })
+  assert(p.answers['9Z02'].timing.none && typeof p.answers['9Z03'].timing === 'string' && /^重复/.test(p.answers['9Z04'].timing) && p.answers['9Z05'].outcome === '成' && p.problems.length === 1)
+  const paper = ['# 假准确卷', '', '## 9Z01', '', '```', '起卦：2031-03-04 卯时（年… 月… 日… 时…）', '应期（日）：5 日内（到 3 月 9 日）；候选按 PB 排名：① 3.5', '```', '', '## 9Z02', '', '```', '起卦：2031-03-04 卯时', '应期（日）：2 日内（到 3 月 6 日）', '```', '', '## 9Z05', '', '```', '起卦：2031-04-01 午时', '```', ''].join('\n')
+  assert.deepStrictEqual(V.accuracyDeadlines(paper), { '9Z01': { castDate: '2031-03-04', deadline: '2031-03-09' }, '9Z02': { castDate: '2031-03-04', deadline: '2031-03-06' } })
+  const base = path.join(TMP, 'acc'), ad = path.join(base, 'ans'); fs.mkdirSync(ad, { recursive: true })
+  const key = ['# 假结果表', '', '## 5. 评分程序用的结果表', '', '```json', JSON.stringify({ '9Z01': { castDate: '2031-03-04', timing: '2031-03-06', outcome: '不成' }, '9Z02': { castDate: '2031-03-04', timing: '2031-03-05' } }), '```', ''].join('\n')
+  fs.writeFileSync(path.join(base, 'key.md'), key); fs.writeFileSync(path.join(base, 'paper.md'), paper)
+  const res = (t) => [JSON.stringify({ type: 'system', subtype: 'init' }), JSON.stringify({ type: 'result', is_error: false, result: t })].join('\n')
+  fs.writeFileSync(path.join(ad, 'model-a.jsonl'), res('9Z01 应期：2031-03-05 至 2031-03-07\n9Z01 结果：不成\n9Z02 应期：2031-03-05 至 2031-03-07\n9Z05 结果：成'))
+  fs.writeFileSync(path.join(ad, 'model-b.md'), '9Z01 应期：期限内不发生\n9Z01 结果：成\n9Z02 应期：2031-03-05')
+  const runsDir = path.join(TMP, 'runs'), run = 'v05-acc'
+  const l = console.log; console.log = () => {}
+  let r
+  try { r = E.cmdV05({ _: ['v05', 'accuracy-score'], run, runsDir, answersDir: ad, key: path.join(base, 'key.md'), paper: path.join(base, 'paper.md') }) } finally { console.log = l }
+  const A = r.models['model-a'], B = r.models['model-b']
+  assert(A.timing.hit === 1 && A.timing.detail.find((x) => x.id === '9Z02').why === '窗口越出期限' && A.outcome.hit === 1)
+  assert(B.timing.detail.find((x) => x.id === '9Z01').why === '答期限外' && B.timing.hit === 1 && B.outcome.hit === 0)
+  assert.deepStrictEqual(r.recordedOnly, ['9Z05'])
+  const sj = fs.readFileSync(path.join(runsDir, run, 'accuracy', 'score.json'), 'utf8')
+  assert(!/2031-03-06|2031-03-05/.test(sj), 'score.json 不该带实际日子或答案')
+  // 报告一节：标“只供参考”、每个模型标“参考”、列格式不合和越界，不带实际日子
+  const md = E.accuracyMarkdown(JSON.parse(sj)).join('\n')
+  assert(/## 准确分（真实卦例，只供参考）/.test(md) && /不进排名，不和主分合成/.test(md) && /\| model-a \| 1／2 \|/.test(md) && /\| 参考 \|/.test(md) && /9Z02 应期：窗口越出期限/.test(md) && /1 题结果未出/.test(md) && !/2031-03-0[56]/.test(md), md)
+  assert.throws(() => E.cmdV05({ _: ['v05', 'accuracy-score'], run, runsDir, answersDir: ad, key: path.join(base, 'paper.md'), paper: path.join(base, 'paper.md') }), /找不到“评分程序用的结果表”/)
+})
 // ── 模拟检验（7.6）──
 check(`模拟检验：${process.env.PBB_SIM_FULL ? '1000 组按判据断言' : '200 组只核能跑、比例在 0–1（PBB_SIM_FULL=1 跑满）'}`, () => {
   const full = !!process.env.PBB_SIM_FULL
