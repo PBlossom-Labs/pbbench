@@ -1,11 +1,15 @@
 {
   "name": "pbbench-harness",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "description": "PBlossom Bench (PBB) harness: evaluation program for AI divination reading. Track meihua first; liuyao and liuren later.",
   "scripts": {
     "selftest:meihua": "node tracks/meihua/selftest.cjs",
-    "meihua": "node tracks/meihua/eval.cjs"
+    "meihua": "node tracks/meihua/eval.cjs",
+    "test:0.5": "node tracks/meihua/selftest-v05.cjs",
+    "test": "npm run selftest:meihua && npm run test:0.5"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  }
 }
