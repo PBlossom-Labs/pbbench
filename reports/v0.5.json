@@ -112,5 +112,464 @@
       "declarationPassPct": 100,
       "programMisreadPct": 0
     }
+  },
+  "analysis": {
+    "version": "0.5",
+    "cohort": "extension",
+    "status": "Post hoc exploratory analysis. Single response per question. Intervals reflect question sampling only. Tiers can link models through intermediate members; see pairwise comparisons.",
+    "method": {
+      "seed": 20261215,
+      "resamples": 10000,
+      "questions": 60,
+      "blocks": 56,
+      "pairedBlocks": 4,
+      "scoreCI": "bootstrap-t",
+      "rankCI": "block percentile",
+      "pairwise": "paired bootstrap-t / Holm",
+      "mmd": 5
+    },
+    "scores": {
+      "astra": {
+        "mean": 86.936212,
+        "ci95": [
+          82.490475,
+          90.471362
+        ],
+        "rank95": [
+          1,
+          1
+        ]
+      },
+      "sol": {
+        "mean": 83.390186,
+        "ci95": [
+          78.891962,
+          87.252262
+        ],
+        "rank95": [
+          2,
+          2
+        ]
+      },
+      "terra": {
+        "mean": 78.613926,
+        "ci95": [
+          73.484393,
+          82.823601
+        ],
+        "rank95": [
+          3,
+          4
+        ]
+      },
+      "flash": {
+        "mean": 78.107861,
+        "ci95": [
+          73.378742,
+          82.524579
+        ],
+        "rank95": [
+          3,
+          4
+        ]
+      }
+    },
+    "tiers": [
+      [
+        "astra",
+        "sol",
+        "terra",
+        "flash"
+      ]
+    ],
+    "family": {
+      "name": "extension",
+      "k": 6,
+      "res": [
+        {
+          "pair": "astra−sol",
+          "a": "astra",
+          "b": "sol",
+          "n": 60,
+          "mean": 3.546025,
+          "se": 1.734117,
+          "p": 0.0501,
+          "pHolm": 0.1002,
+          "level": 0.975,
+          "lo": -0.071288,
+          "hi": 7.982968,
+          "verdict": "分不开"
+        },
+        {
+          "pair": "astra−terra",
+          "a": "astra",
+          "b": "terra",
+          "n": 60,
+          "mean": 8.322286,
+          "se": 1.94145,
+          "p": 0.0003,
+          "pHolm": 0.0015,
+          "level": 0.99,
+          "lo": 3.641055,
+          "hi": 14.31983,
+          "verdict": "有分差，量级不确定"
+        },
+        {
+          "pair": "astra−flash",
+          "a": "astra",
+          "b": "flash",
+          "n": 60,
+          "mean": 8.828351,
+          "se": 1.997229,
+          "p": 0.0001,
+          "pHolm": 0.0006,
+          "level": 0.991667,
+          "lo": 3.502622,
+          "hi": 14.739871,
+          "verdict": "有分差，量级不确定"
+        },
+        {
+          "pair": "sol−terra",
+          "a": "sol",
+          "b": "terra",
+          "n": 60,
+          "mean": 4.776261,
+          "se": 2.054037,
+          "p": 0.0231,
+          "pHolm": 0.0693,
+          "level": 0.983333,
+          "lo": 0.176357,
+          "hi": 10.142954,
+          "verdict": "分不开"
+        },
+        {
+          "pair": "sol−flash",
+          "a": "sol",
+          "b": "flash",
+          "n": 60,
+          "mean": 5.282325,
+          "se": 2.107843,
+          "p": 0.0158,
+          "pHolm": 0.0632,
+          "level": 0.9875,
+          "lo": 0.082989,
+          "hi": 11.058042,
+          "verdict": "分不开"
+        },
+        {
+          "pair": "terra−flash",
+          "a": "terra",
+          "b": "flash",
+          "n": 60,
+          "mean": 0.506065,
+          "se": 2.111433,
+          "p": 0.8167,
+          "pHolm": 0.8167,
+          "level": 0.95,
+          "lo": -4.393523,
+          "hi": 4.309747,
+          "verdict": "分不开"
+        }
+      ]
+    },
+    "bias": {
+      "exploratory": true,
+      "method": "Item sign-flip, one-sided, 10000 draws, seed 20261215; sensitivity uses 100000 block draws; family interaction is (Astra judge minus Sol judge on OpenAI) minus the same gap on Flash.",
+      "astra": {
+        "selfMinusOther": 2.206291,
+        "oneSidedP": 0.014299
+      },
+      "sol": {
+        "selfMinusOther": -0.943919,
+        "oneSidedP": 0.811119
+      },
+      "providerInteraction": {
+        "mean": 1.340204,
+        "ci95": [
+          -0.813342,
+          3.947063
+        ]
+      },
+      "humanValidation": false,
+      "sensitivity": {
+        "astra": {
+          "selfMinusOther": 2.206291,
+          "oneSidedP": 0.01305
+        },
+        "sol": {
+          "selfMinusOther": -0.943919,
+          "oneSidedP": 0.805552
+        }
+      }
+    },
+    "classMethod": "Frozen basisType (原书/规范 vs 处境), clipped net points divided by positive points per class, averaged over eligible questions; excludes unjudged and program-only items. Before general penalties and caps.",
+    "classes": {
+      "astra": {
+        "checklist": {
+          "n": 60,
+          "mean": 94.386243
+        },
+        "judgement": {
+          "n": 60,
+          "mean": 77.777778
+        }
+      },
+      "sol": {
+        "checklist": {
+          "n": 60,
+          "mean": 91.319444
+        },
+        "judgement": {
+          "n": 60,
+          "mean": 73.472222
+        }
+      },
+      "terra": {
+        "checklist": {
+          "n": 60,
+          "mean": 83.503968
+        },
+        "judgement": {
+          "n": 60,
+          "mean": 73.444444
+        }
+      },
+      "flash": {
+        "checklist": {
+          "n": 60,
+          "mean": 85.246032
+        },
+        "judgement": {
+          "n": 60,
+          "mean": 70.694444
+        }
+      }
+    },
+    "tokenMethod": "Mean reported input and output tokens across accepted answers only. Tokenizers, execution environments and caching differ.",
+    "tokens": {
+      "astra": {
+        "input": 32502.566667,
+        "output": 914.316667,
+        "total": 33416.883333
+      },
+      "sol": {
+        "input": 34280.433333,
+        "output": 1388.216667,
+        "total": 35668.65
+      },
+      "terra": {
+        "input": 33551.933333,
+        "output": 466.416667,
+        "total": 34018.35
+      },
+      "flash": {
+        "input": 12826.516667,
+        "output": 10140.616667,
+        "total": 22967.133333
+      }
+    },
+    "review": {
+      "method": "v05.reviewMetrics, all 240 double judged. Flip check uses unadjusted 95% comparisons. Gate failures are reported under scheme A.",
+      "models": {
+        "astra": {
+          "reviewed": 60,
+          "agreement": {
+            "point": 0.983819,
+            "ci95": [
+              0.972625,
+              0.993453
+            ]
+          },
+          "kappa": {
+            "value": 0.967642,
+            "ci95": [
+              0.945323,
+              0.986906
+            ]
+          },
+          "meanDiff": {
+            "mean": 2.206291,
+            "ci95": [
+              0.610812,
+              4.580187
+            ]
+          },
+          "pass": false,
+          "fails": [
+            "逐份分差均值区间 [0.6, 4.6] 不在 ±3 内",
+            "两两结论翻转：astra−sol（主“有分差，量级不确定”／复核“分不开”）"
+          ]
+        },
+        "sol": {
+          "reviewed": 60,
+          "agreement": {
+            "point": 0.980583,
+            "ci95": [
+              0.965909,
+              0.992013
+            ]
+          },
+          "kappa": {
+            "value": 0.961108,
+            "ci95": [
+              0.931698,
+              0.983984
+            ]
+          },
+          "meanDiff": {
+            "mean": 0.943919,
+            "ci95": [
+              -0.959836,
+              3.230693
+            ]
+          },
+          "pass": false,
+          "fails": [
+            "逐份分差均值区间 [-1.0, 3.2] 不在 ±3 内",
+            "两两结论翻转：astra−sol（主“有分差，量级不确定”／复核“分不开”）；sol−terra（主“分不开”／复核“有分差，量级不确定”）"
+          ]
+        },
+        "terra": {
+          "reviewed": 60,
+          "agreement": {
+            "point": 0.966019,
+            "ci95": [
+              0.948929,
+              0.980707
+            ]
+          },
+          "kappa": {
+            "value": 0.931603,
+            "ci95": [
+              0.897191,
+              0.961148
+            ]
+          },
+          "meanDiff": {
+            "mean": 3.61898,
+            "ci95": [
+              0.954274,
+              7.564789
+            ]
+          },
+          "pass": false,
+          "fails": [
+            "逐点一致率区间下限 94.9% < 95%",
+            "逐份分差均值区间 [1.0, 7.6] 不在 ±3 内",
+            "两两结论翻转：sol−terra（主“分不开”／复核“有分差，量级不确定”）"
+          ]
+        },
+        "flash": {
+          "reviewed": 60,
+          "agreement": {
+            "point": 0.987055,
+            "ci95": [
+              0.978548,
+              0.995106
+            ]
+          },
+          "kappa": {
+            "value": 0.973896,
+            "ci95": [
+              0.956573,
+              0.990147
+            ]
+          },
+          "meanDiff": {
+            "mean": 0.916193,
+            "ci95": [
+              -0.827703,
+              2.739431
+            ]
+          },
+          "pass": true,
+          "fails": []
+        }
+      },
+      "flips": [
+        {
+          "pair": "astra−sol",
+          "a": "astra",
+          "b": "sol",
+          "main": "有分差，量级不确定",
+          "review": "分不开"
+        },
+        {
+          "pair": "sol−terra",
+          "a": "sol",
+          "b": "terra",
+          "main": "分不开",
+          "review": "有分差，量级不确定"
+        }
+      ]
+    },
+    "timingUTC8": {
+      "astra": {
+        "time": [
+          "2026-12-20 20:19",
+          "2026-12-20 20:38"
+        ],
+        "input": 32503,
+        "output": 914
+      },
+      "sol": {
+        "time": [
+          "2026-12-20 20:19",
+          "2026-12-20 20:42"
+        ],
+        "input": 34280,
+        "output": 1388
+      },
+      "terra": {
+        "time": [
+          "2026-12-20 20:19",
+          "2026-12-20 20:31"
+        ],
+        "input": 33552,
+        "output": 466
+      },
+      "flash": {
+        "time": [
+          "2026-12-20 20:22",
+          "2026-12-20 20:31"
+        ],
+        "input": 12827,
+        "output": 10141
+      },
+      "jA": {
+        "time": [
+          "2026-12-20 21:38",
+          "2026-12-20 22:02"
+        ],
+        "count": 240
+      },
+      "jS": {
+        "time": [
+          "2026-12-20 21:38",
+          "2026-12-20 22:02"
+        ],
+        "count": 240
+      },
+      "blind": {
+        "time": [
+          "2026-12-20 22:02",
+          "2026-12-20 22:03"
+        ],
+        "count": 8
+      }
+    },
+    "isolated": {
+      "batch": "extension",
+      "sample": 10,
+      "items": 110,
+      "between": 108,
+      "astra": 110,
+      "sol": 110
+    },
+    "validation": {
+      "humanReview": "pending",
+      "realCases": "pending",
+      "officialCohort": false
+    }
   }
 }

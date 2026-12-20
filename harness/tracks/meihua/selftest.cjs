@@ -1092,6 +1092,10 @@ async function main() {
       assert(fam('main:j2').length === 2 && fam('判断类:j1') && fam('清单类:j2'))
       assert.strictEqual(E.classScore(it(true, true), '清单类'), 0); assert.strictEqual(E.classScore(it(true, false), '判断类'), 100)
       assert.strictEqual(E.classScore([{ n: 1, points: 3, hit: true }, { n: 2, points: 2, hit: false }], '判断类', [{ n: 1, type: '原书' }, { n: 2, type: '处境' }]), 0, '条目类型从题目取')
+      const split = [{ n: 1, type: '原书', points: 3, hit: true }, { n: 2, type: '原书', points: -1, hit: true }]
+      const rubric = split.map(x => ({ ...x, basisType: '处境' }))
+      assert.strictEqual(E.classScore(split, '判断类', rubric), 100 * (2 / 3))
+      assert.strictEqual(E.classScore(split, '清单类', rubric), null)
       // 读错盘副指标：程序＋两位评委都判；只有一位评委判的单列
       const rows2 = ['A01', 'A02', 'A03', 'A04'].flatMap((id, i) => ['X', 'Y'].map((sys) => ({ system: sys, id, repeat: 1, progMisread: sys === 'X' && i === 0, declPass: true, answeredOn: '2026-12-16', score: { total: 50 },
         byJudge: { j1: { ok: true, total: 50 }, j2: { ok: true, total: 50 } }, checks: { j1: { items: [], fatal: sys === 'X' && i >= 1 ? ['生克说反'] : [] }, j2: { items: [], fatal: sys === 'X' && i === 1 ? ['生克说反'] : [] } } })))

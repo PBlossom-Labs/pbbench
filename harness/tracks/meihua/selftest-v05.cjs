@@ -755,6 +755,9 @@ check('配对题从考试题集的 paired 读（互相指向才认）；threshol
   fs.writeFileSync(sf, JSON.stringify(ids.map((id) => (id === '9A01' ? q(id, { group: 'P1', kind: '假', with: '9A02' }) : id === '9A02' ? q(id, { group: 'P1', kind: '假', with: '9A01' }) : q(id)))))
   assert.deepStrictEqual(E.loadExamSet(sf).filter((x) => x.paired).map((x) => x.id), ['9A01', '9A02'])
   const old = process.env.PBB_EXAM_SET
+  // Synthetic 9A questions must not inherit a private exam rubric.
+  const originalRubrics = E.FILES.EXAM_RUBRICS
+  E.FILES.EXAM_RUBRICS = []
   process.env.PBB_EXAM_SET = sf
   try {
     assert.deepStrictEqual(E.blockOfFrom({}), { '9A01': 'P1', '9A02': 'P1' })
@@ -775,7 +778,7 @@ check('配对题从考试题集的 paired 读（互相指向才认）；threshol
     const t0 = E.thresholdsAnalysis(Object.assign({}, T, { interval: { resamples: 400, seed: 7 } }), rows, ['J'], { gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
     const r0 = t0.primary.find((f) => f.metric.key === 'main:J').res[0], pbt = E.pairedBootstrap(ids.map((id) => pa[id] - pb[id]), { resamples: 400, seed: 7 })
     assert(Math.abs(r0.lo - pbt.ci(r0.level)[0]) < 1e-9)
-  } finally { if (old === undefined) delete process.env.PBB_EXAM_SET; else process.env.PBB_EXAM_SET = old }
+  } finally { E.FILES.EXAM_RUBRICS = originalRubrics; if (old === undefined) delete process.env.PBB_EXAM_SET; else process.env.PBB_EXAM_SET = old }
   // 旧写法“X-Y”照旧拆成两家
   const t2 = E.thresholdsAnalysis({ primary_family: { comparisons: ['X-Y'], k: 1 }, interval: { resamples: 50, seed: 1 } }, [], [], { gitFreeze: { ok: true, commit: '0'.repeat(40), committedAt: 'x', firstImportAt: 'y' } })
   assert(t2.primary.every((f) => f.res[0].a === 'X' && f.res[0].b === 'Y'))

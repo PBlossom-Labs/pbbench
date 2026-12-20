@@ -974,8 +974,9 @@ function pairedBootstrap(d, { resamples, seed }) {
 // 清单类／判断类分＝100×(该类做到的正分 − 犯了的负分)÷该类正分，截 0–100；评委没判、程序查的条目不进；读错盘封顶只管主分，不管两类分
 const ITEM_CLASS = (it) => (it.type === '处境' ? '判断类' : '清单类')
 function classScore(items, cls, qItems) {
-  const typeOf = new Map((qItems || []).map((x) => [x.n, x.type]))
-  const xs = items.filter((x) => !x.notJudged && !x.programChecked && ITEM_CLASS({ type: x.type || typeOf.get(x.n) }) === cls)
+  // v0.5 distinguishes the basis of a rubric item from its error category.
+  const sources = new Map((qItems || []).map(x => [x.n, x]))
+  const xs = items.filter((x) => !x.notJudged && !x.programChecked && ITEM_CLASS({ type: sources.get(x.n)?.basisType || x.basisType || x.type || sources.get(x.n)?.type }) === cls)
   const pos = xs.filter((x) => x.points > 0).reduce((a, x) => a + x.points, 0)
   if (!pos) return null
   const got = xs.filter((x) => x.points > 0 && x.hit).reduce((a, x) => a + x.points, 0), neg = xs.filter((x) => x.points < 0 && x.hit).reduce((a, x) => a - x.points, 0)
