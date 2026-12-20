@@ -8,7 +8,14 @@ Consider “Will I get my entire deposit back?” A reply that says “You may g
 
 ## Meihua Yishu · v0.5
 
-[Astra, Sol, Terra and DeepSeek Flash](reports/v0.5.md) · 240 responses checked automatically. Blind review is pending.
+[Full results](reports/v0.5.md) · 60 questions per model. Both judges used Medium. Scores measure rubric agreement out of 100.
+
+| Model | Astra judge | Sol judge | Final |
+| --- | ---: | ---: | ---: |
+| Astra 6.3 | 86.9 | 84.7 | **86.9** |
+| Sol 6.2 | 83.3 | 82.4 | **83.4** |
+| Terra 6.1 | 80.5 | 76.9 | **78.6** |
+| DeepSeek Flash | 78.4 | 77.5 | **78.1** |
 
 Each model receives 60 separate questions with precomputed charts. The reference conclusion is withheld. Each response includes a short interpretation and a single structured line describing the chart.
 

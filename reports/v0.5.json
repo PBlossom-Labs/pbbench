@@ -2,7 +2,47 @@
   "version": "0.5",
   "cohort": "extension",
   "effort": "high",
-  "processScores": null,
+  "processScores": {
+    "scale": 100,
+    "questionsPerModel": 60,
+    "final": {
+      "terra": 78.6,
+      "astra": 86.9,
+      "sol": 83.4,
+      "flash": 78.1
+    },
+    "judges": [
+      {
+        "model": "gpt-6.3-astra",
+        "effort": "medium",
+        "means": {
+          "terra": 80.5,
+          "astra": 86.9,
+          "sol": 83.3,
+          "flash": 78.4
+        }
+      },
+      {
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "means": {
+          "terra": 76.9,
+          "astra": 84.7,
+          "sol": 82.4,
+          "flash": 77.5
+        }
+      }
+    ],
+    "adjudication": {
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "disagreements": 58,
+      "resolved": 58,
+      "affectedResponses": 47,
+      "groups": 8
+    },
+    "date": "2026-12-20"
+  },
   "automated": {
     "astra": {
       "expected": 60,
