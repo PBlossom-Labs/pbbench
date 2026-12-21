@@ -35,6 +35,7 @@ Only modes that completed all 60 questions are listed here. We report these scor
 | --- | ---: |
 | MiniMax M4 High | 78.1 |
 | DeepSeek · Thinking on | 70.1 |
+| Doubao · Fast | 54.6 |
 | DeepSeek · Thinking off | 52.9 |
 
 ## Run the offline demo
