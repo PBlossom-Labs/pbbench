@@ -27,13 +27,14 @@ Each model receives 60 separate questions with precomputed charts. The reference
 
 The process score measures agreement with the PBB rubric. It does not estimate predictive accuracy. [See the evaluation conditions and results](reports/v0.5.md).
 
-## Web sessions · 20 questions per paper
+## Three-paper results
 
-Only modes that completed all 60 questions are listed here. We report these scores separately from the single-question runs above. [Test conditions](reports/v0.5.md#web)
+New API and web runs use three papers of 20 questions each. Each paper starts with a fresh context. The earlier scores above come from single-question runs. [Test conditions](reports/v0.5.md#web)
 
-| Web mode | Score |
+| Model or mode | Score |
 | --- | ---: |
 | MiniMax M4 High | 78.1 |
+| DeepSeek V4-Pro-0813 | 70.9 |
 | DeepSeek · DeepThink | 70.1 |
 | Doubao · Expert | 64.3 |
 | Doubao · Fast | 54.6 |
