@@ -4,25 +4,23 @@
 
 **How well can a model read a chart, explain its reasoning and answer the question asked?** PBB evaluates Chinese-language readings in Meihua Yishu and Bazi (Four Pillars). Scores measure agreement with each rubric. They do not estimate predictive accuracy.
 
-## Combined results · Pilot
+## Results · PBB v0.5.3
 
-Each track has 60 questions. For models that completed both tracks, we average the two scores shown below and keep two decimal places so readers can check the arithmetic.
+Each model answered three 20-question papers per track. The overall score gives equal weight to Meihua and Bazi.
 
-| Model or mode | Meihua | Bazi | Combined |
-| --- | ---: | ---: | ---: |
-| GPT-6.3 Astra | 86.9 | 98.0 | **92.45** |
-| GPT-6.2 Sol | 83.4 | 95.9 | **89.65** |
-| DeepSeek V4.1-Flash-1214 API | 78.1 | 89.5 | **83.80** |
-| GPT-6.1 Terra | 78.6 | 86.1 | **82.35** |
-| DeepSeek · DeepThink (web) | 70.1 | 86.1 | **78.10** |
-| DeepSeek V4-Pro-0813 API | 70.9 | 75.1 | **73.00** |
-| Doubao · Expert | 64.3 | 76.0 | **70.15** |
-| DeepSeek · Standard (web) | 52.9 | 54.2 | **53.55** |
-| Doubao · Fast | 54.6 | 26.9 | **40.75** |
+| Model | Mode | Meihua | Bazi | Overall |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.3 Astra | High | 88.0 | 94.1 | **91.1** |
+| GPT-6.2 Sol | High | 85.7 | 90.3 | **88.0** |
+| DeepSeek V4.1-Flash-1214 API | High | 76.1 | 79.4 | **77.8** |
+| GPT-6.1 Terra | High | 74.7 | 76.2 | **75.5** |
+| Doubao 2.2 Turbo¹ | Medium | 69.7 | 77.8 | **73.8** |
+| DeepSeek Web | DeepThink | 70.1 | 73.0 | **71.6** |
+| DeepSeek V4-Pro-0813 API | High | 70.9 | 70.3 | **70.6** |
+| DeepSeek Web | Standard | 52.9 | 44.0 | **48.5** |
+| Doubao | Fast | 54.6 | 28.4 | **41.5** |
 
-MiniMax M4 High scored 78.1 in Meihua. Its Bazi run is incomplete, so it has no combined score.
-
-Early Meihua runs used individual prompts. Later runs and all Bazi runs used 20 questions per paper. Astra and Sol also judged responses, which may favor models in their family. Small differences do not establish a reliable ranking. [Track results and evaluation conditions](reports/combined.md)
+¹ The submitter reported the Turbo model and mode. Astra and Sol also served as judges. [Scoring and limitations](reports/combined.md)
 
 ## Run the offline Meihua demo
 

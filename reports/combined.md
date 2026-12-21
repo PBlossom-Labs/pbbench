@@ -1,76 +1,63 @@
-# PBB · 双项试测 / Two-track pilot
+# PBB v0.5.3 · 综合成绩 / Results
 
-[中文首页](../README.md) · [English](../README.en.md) · [梅花易数原报告 / Original Meihua report](v0.5.md)
+[中文](../README.md) · [English](../README.en.md) · [在线榜单 / Leaderboard](https://about.pblossom.art/pbb/)
 
-## 综合成绩 / Combined results
+| 模型 | 思考档位或模式 | 梅花 | 八字 | 综合 |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.3 Astra | 高思考 | 88.0 | 94.1 | **91.1** |
+| GPT-6.2 Sol | 高思考 | 85.7 | 90.3 | **88.0** |
+| DeepSeek V4.1-Flash-1214 API | 高思考 | 76.1 | 79.4 | **77.8** |
+| GPT-6.1 Terra | 高思考 | 74.7 | 76.2 | **75.5** |
+| 豆包 2.2 Turbo¹ | 中思考 | 69.7 | 77.8 | **73.8** |
+| DeepSeek 网页版 | 深度思考 | 70.1 | 73.0 | **71.6** |
+| DeepSeek V4-Pro-0813 API | 高思考 | 70.9 | 70.3 | **70.6** |
+| DeepSeek 网页版 | 普通 | 52.9 | 44.0 | **48.5** |
+| 豆包 | 快速 | 54.6 | 28.4 | **41.5** |
 
-每项 60 题，满分 100 分。按服务和模式配对，只纳入两项都完成的模型。综合分取两个单项分各自四舍五入到一位小数后的平均值。保留两位小数方便复算，不代表能分辨这么小的能力差距。
+| Model | Mode | Meihua | Bazi | Overall |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.3 Astra | High | 88.0 | 94.1 | **91.1** |
+| GPT-6.2 Sol | High | 85.7 | 90.3 | **88.0** |
+| DeepSeek V4.1-Flash-1214 API | High | 76.1 | 79.4 | **77.8** |
+| GPT-6.1 Terra | High | 74.7 | 76.2 | **75.5** |
+| Doubao 2.2 Turbo¹ | Medium | 69.7 | 77.8 | **73.8** |
+| DeepSeek Web | DeepThink | 70.1 | 73.0 | **71.6** |
+| DeepSeek V4-Pro-0813 API | High | 70.9 | 70.3 | **70.6** |
+| DeepSeek Web | Standard | 52.9 | 44.0 | **48.5** |
+| Doubao | Fast | 54.6 | 28.4 | **41.5** |
 
-Each track has 60 questions and a maximum score of 100. We match runs by service and mode and require complete results on both tracks. The combined score is the mean of the two displayed one-decimal scores. The second decimal makes the calculation reproducible. It does not indicate measurement precision.
+¹ 豆包 2.2 Turbo 的型号和中思考档位依据提交者提供的信息，未独立核验。网页模式按界面名称记录，实际后端版本未知。DeepSeek 网页普通模式的八字 A 卷缺少结束标记，20 道题的字段齐全，按原文评分。
 
-| 模型或模式 / Model or mode | 梅花 / Meihua | 八字 / Bazi | 综合 / Combined |
+¹ The submitter identified Doubao 2.2 Turbo and its Medium setting. We could not independently verify that session. Web modes refer to the visible controls, not a confirmed backend version. DeepSeek Standard omitted the end marker on Bazi paper A. All 20 responses were complete and scored as submitted.
+
+## 试卷与计分 / Method
+
+每科分三卷，每卷 20 题，分别在独立会话作答。梅花沿用冻结题目与评分规则，复用同一模型和模式的完整合卷答卷。Terra 补测合卷，Flash 的已有合卷按正式标准重新双评。八字重写了全部 60 题的情境、问题和分析评分标准，全部使用新版答卷。两版差异不能直接归因于模型能力变化。
+
+Each track uses three independent sessions of 20 questions. We retained matching full-paper Meihua submissions because the questions and rubric were unchanged. Terra took the batched test for this edition. Flash’s existing papers received a fresh dual review. All Bazi submissions use revised scenarios, questions and analysis criteria. Changes across editions cannot isolate changes in model performance.
+
+两科分别取 60 题均分，四舍五入到一位小数，再取两科平均值。综合分按两科平均值排序，显示一位小数。分数衡量回答与评分规则的符合程度，不能用来推算现实预测命中率。
+
+We round each 60-question mean to one decimal before averaging the two tracks. The leaderboard sorts by that average and displays one decimal. Scores measure rubric agreement, not real-world predictive accuracy.
+
+GPT-6.3 Astra 和 GPT-6.2 Sol 均使用 medium 独立匿名评分，可能存在同系列偏好。梅花逐项盲裁分歧。八字读盘占 30 分，分析占 70 分。分析的七项判断中，若至少三项有分歧，由独立的 Astra 会话重新裁定，否则取两位评委的平均分。
+
+GPT-6.3 Astra and GPT-6.2 Sol judged anonymized answers independently at medium effort. They may favor related models. Meihua disagreements were resolved item by item. Bazi assigns 30 points to chart reading and 70 to analysis. A fresh Astra session adjudicated answers with disagreements on at least three of seven analysis criteria. Otherwise we averaged both judgments.
+
+## 八字明细 / Bazi breakdown
+
+| 模型与模式 / Model and mode | 读盘 / 30 | 分析 / 70 | 复核题数 / Reviews |
 | --- | ---: | ---: | ---: |
-| GPT-6.3 Astra | 86.9 | 98.0 | **92.45** |
-| GPT-6.2 Sol | 83.4 | 95.9 | **89.65** |
-| DeepSeek V4.1-Flash-1214 API | 78.1 | 89.5 | **83.80** |
-| GPT-6.1 Terra | 78.6 | 86.1 | **82.35** |
-| DeepSeek · DeepThink (web) | 70.1 | 86.1 | **78.10** |
-| DeepSeek V4-Pro-0813 API | 70.9 | 75.1 | **73.00** |
-| Doubao · Expert | 64.3 | 76.0 | **70.15** |
-| DeepSeek · Standard (web) | 52.9 | 54.2 | **53.55** |
-| Doubao · Fast | 54.6 | 26.9 | **40.75** |
+| GPT-6.3 Astra · High | 30.0 | 64.1 | 0 |
+| GPT-6.2 Sol · High | 29.8 | 60.5 | 0 |
+| DeepSeek V4.1-Flash-1214 API · High | 30.0 | 49.4 | 2 |
+| GPT-6.1 Terra · High | 29.4 | 46.8 | 4 |
+| Doubao 2.2 Turbo¹ · Medium | 29.2 | 48.6 | 2 |
+| DeepSeek Web · DeepThink | 29.8 | 43.2 | 3 |
+| DeepSeek V4-Pro-0813 API · High | 30.0 | 40.3 | 6 |
+| DeepSeek Web · Standard | 10.0 | 34.0 | 5 |
+| Doubao · Fast | 7.1 | 21.3 | 1 |
 
-**这些分数衡量回答与各自评分标准的一致程度，不能换算成预测命中率。** 两项考查的内容和评分细则不同，等权平均仅供试测参考。两项均未完成人工校准。Astra 和 Sol 既是参测模型也是评委，匿名评分仍可能偏向同系列模型。
+分项独立取整，合计可能相差 0.1 分。 / Components are rounded independently and may differ from the total by 0.1.
 
-**Scores measure rubric agreement. They do not estimate predictive accuracy.** The tracks assess different skills under different rubrics. Equal weighting is exploratory. Human calibration is pending for both tracks. Astra and Sol took part as both candidates and judges, so anonymizing responses may still leave a bias toward models in the same family.
-
-## 梅花易数 / Meihua Yishu v0.5
-
-同一组 60 题，前四款逐题独立作答，其余每卷 20 题，按 B、C、A 的顺序分别开新会话。两种方式的上下文不同。[原报告的统计比较](v0.5.md)只覆盖逐题组，不能用于合卷或综合排名。
-
-All models received the same 60 questions. The first four rows used a fresh prompt per question. The remaining runs used three fresh sessions with 20 questions each, in the order B, C, A. Context differs across formats. The [original statistical comparisons](v0.5.md) cover only the single-question cohort and cannot establish ranks for the paper runs or combined results.
-
-| 模型或模式 / Model or mode | 得分 / Score | 作答方式 / Format |
-| --- | ---: | --- |
-| GPT-6.3 Astra | 86.9 | 逐题 / Single |
-| GPT-6.2 Sol | 83.4 | 逐题 / Single |
-| GPT-6.1 Terra | 78.6 | 逐题 / Single |
-| DeepSeek V4.1-Flash-1214 API | 78.1 | 逐题 / Single |
-| MiniMax M4 High | 78.1 | 合卷 / Papers |
-| DeepSeek V4-Pro-0813 API | 70.9 | 合卷 / Papers |
-| DeepSeek · DeepThink (web) | 70.1 | 合卷 / Papers |
-| Doubao · Expert | 64.3 | 合卷 / Papers |
-| Doubao · Fast | 54.6 | 合卷 / Papers |
-| DeepSeek · Standard (web) | 52.9 | 合卷 / Papers |
-
-MiniMax M4 High 的八字未完成，仅列梅花成绩。[合卷测试详情](v0.5.md#web)
-
-MiniMax M4 High has an incomplete Bazi run and appears only in Meihua. [Paper test conditions](v0.5.md#web)
-
-## 八字 / Bazi (Four Pillars)
-
-60 张合成命盘覆盖 20 个主题。所有模型按 B、C、A 顺序作答，每卷 20 题，各开新会话。读盘 30 分，其中三项十神各 6 分，根位 12 分。分析按子平法评分，七项各 10 分，考查盘面依据、解释、限制条件和对具体处境的回应。各列独立四舍五入。
-
-The Bazi pilot covers 20 topics across 60 synthetic charts. Every model worked through papers B, C and A in fresh sessions of 20 questions each. Chart reading awards six points for each of three Ten Gods classifications and 12 for identifying root positions. Seven ten-point criteria assess analysis under the Ziping tradition, including chart evidence, explanation, limitations and relevance to the situation. Each column is rounded independently.
-
-| 模型或模式 / Model or mode | 总分 / 100 | 读盘 Reading / 30 | 分析 Analysis / 70 | 复评题数 / Adjudicated items |
-| --- | ---: | ---: | ---: | ---: |
-| GPT-6.3 Astra | 98.0 | 29.7 | 68.3 | 1 |
-| GPT-6.2 Sol | 95.9 | 29.6 | 66.3 | 1 |
-| DeepSeek V4.1-Flash-1214 API | 89.5 | 30.0 | 59.5 | 3 |
-| DeepSeek · DeepThink (web) | 86.1 | 30.0 | 56.1 | 1 |
-| GPT-6.1 Terra | 86.1 | 29.3 | 56.8 | 0 |
-| Doubao · Expert | 76.0 | 29.7 | 46.3 | 3 |
-| DeepSeek V4-Pro-0813 API | 75.1 | 22.9 | 52.2 | 4 |
-| DeepSeek · Standard (web) | 54.2 | 10.5 | 43.7 | 1 |
-| Doubao · Fast | 26.9 | 4.4 | 22.5 | 1 |
-
-两位评委 GPT-6.3 Astra 和 GPT-6.2 Sol 均以 medium 档独立评分，各占一半。若至少三项判断不同，另开 Astra 会话独立裁定。根位按题面要求用年、月、日、时标注。若放宽为允许将地支换算成对应位置，DeepSeek V4-Pro 的八字分会从 75.1 升至 76.7。表中沿用原标准。
-
-GPT-6.3 Astra and GPT-6.2 Sol judged independently at medium reasoning effort with equal weight. Disagreement on at least three criteria triggered adjudication in a fresh Astra session. The rubric requires root positions by year, month, day or hour. Accepting Earthly Branches mapped to those positions would raise DeepSeek V4-Pro’s Bazi score from 75.1 to 76.7. The tables retain the original rule.
-
-## 版本与模式 / Versions and modes
-
-DeepSeek 的两个 API 版本名沿用梅花报告。八字测试接口仅返回服务名 `deepseek-flash` 和 `deepseek-v4-pro`，无法据此确认日期版本。网页模式分开计分，后台版本可能变化。
-
-DeepSeek API labels follow the Meihua report. The Bazi API responses identified only `deepseek-flash` and `deepseek-v4-pro`, leaving the dated versions unverified. Each web mode is scored separately. Its underlying model may change between runs.
+[历史梅花报告 / Previous Meihua report](v0.5.md)
