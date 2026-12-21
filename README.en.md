@@ -15,7 +15,7 @@ Preliminary results · 60 questions per model. All four share a tier. Pairwise c
 | Astra 6.3 | **86.9** | 82.5–90.5 | 1 |
 | Sol 6.2 | **83.4** | 78.9–87.3 | 2 |
 | Terra 6.1 | **78.6** | 73.5–82.8 | 3–4 |
-| DeepSeek Flash | **78.1** | 73.4–82.5 | 3–4 |
+| DeepSeek V4.1-Flash-1214 | **78.1** | 73.4–82.5 | 3–4 |
 
 Each model receives 60 separate questions with precomputed charts. The reference conclusion is withheld. Each response includes a short interpretation and a single structured line describing the chart.
 
@@ -34,10 +34,10 @@ Only modes that completed all 60 questions are listed here. We report these scor
 | Web mode | Score |
 | --- | ---: |
 | MiniMax M4 High | 78.1 |
-| DeepSeek · Thinking on | 70.1 |
+| DeepSeek · DeepThink | 70.1 |
 | Doubao · Expert | 64.3 |
 | Doubao · Fast | 54.6 |
-| DeepSeek · Thinking off | 52.9 |
+| DeepSeek · Standard | 52.9 |
 
 ## Run the offline demo
 
