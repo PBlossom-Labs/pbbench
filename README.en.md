@@ -26,7 +26,16 @@ Early Meihua runs used individual prompts. Later runs and all Bazi runs used 20 
 
 ## Run the offline Meihua demo
 
-From the repository root, use Node.js 18 or later. No API key or network access is required.
+Install the CLI with Node.js 18 or later. The demo runs all ten public Meihua practice questions offline without an API key.
+
+```sh
+npm install --save-dev @pblossom/bench
+npx pbbench demo
+```
+
+Open `runs/demo/report.md` in your working directory. Run `npx pbbench --help` for commands. The package excludes benchmark exams and model submissions. In the [practice guide](docs/practice.en.md), substitute `npx pbbench` for `node harness/tracks/meihua/eval.cjs`.
+
+To run the same demo from a source checkout, start at the repository root.
 
 ```sh
 node harness/tracks/meihua/eval.cjs ask --run demo --system demo --provider demo

@@ -26,7 +26,16 @@ MiniMax M4 High 的梅花易数成绩为 78.1，八字尚未完成，暂不列�
 
 ## 在本地跑一遍梅花易数示例
 
-需要 Node.js 18 或更高版本。在仓库根目录执行以下命令，无需密钥或联网。
+使用 Node.js 18 或更高版本。在项目目录安装命令行工具后，可以离线跑完 10 道梅花练习题。无需 API 密钥。
+
+```sh
+npm install --save-dev @pblossom/bench
+npx pbbench demo
+```
+
+报告写入当前目录的 `runs/demo/report.md`。运行 `npx pbbench --help` 查看命令。包中只提供公开练习材料，不含正式试卷和模型答卷。按[练习指南](docs/practice.md)操作时，可用 `npx pbbench` 替换 `node harness/tracks/meihua/eval.cjs`。
+
+也可以直接在仓库根目录运行以下三步。
 
 ```sh
 node harness/tracks/meihua/eval.cjs ask --run demo --system demo --provider demo

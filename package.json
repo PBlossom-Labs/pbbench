@@ -1,0 +1,61 @@
+{
+  "name": "@pblossom/bench",
+  "version": "0.5.0",
+  "description": "PBBench CLI for the public Meihua practice set. Includes 10 offline examples and scoring tools.",
+  "license": "(MIT AND CC-BY-4.0)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WJSGZZ/pbbench.git"
+  },
+  "homepage": "https://github.com/WJSGZZ/pbbench#readme",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "pbbench": "./pbbench.cjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "LICENSE-CONTENT.md",
+    "README.en.md",
+    "docs/practice.md",
+    "docs/practice.en.md",
+    "pbbench.cjs",
+    "harness/tracks/meihua/eval.cjs",
+    "harness/core/items.cjs",
+    "harness/core/need.cjs",
+    "harness/core/paths.cjs",
+    "harness/core/provider.cjs",
+    "harness/core/quote.cjs",
+    "harness/core/report.cjs",
+    "harness/core/stats.cjs",
+    "harness/tracks/meihua/lib/datecheck.cjs",
+    "harness/tracks/meihua/lib/devset.cjs",
+    "harness/tracks/meihua/lib/dual.cjs",
+    "harness/tracks/meihua/lib/grade.cjs",
+    "harness/tracks/meihua/lib/judge.cjs",
+    "harness/tracks/meihua/lib/papers-v05.cjs",
+    "harness/tracks/meihua/lib/parse.cjs",
+    "harness/tracks/meihua/lib/paste.cjs",
+    "harness/tracks/meihua/lib/pb-frozen.cjs",
+    "harness/tracks/meihua/lib/pb-live.cjs",
+    "harness/tracks/meihua/lib/pb.cjs",
+    "harness/tracks/meihua/lib/pilot.cjs",
+    "harness/tracks/meihua/lib/prompt.cjs",
+    "harness/tracks/meihua/lib/rubric.cjs",
+    "harness/tracks/meihua/lib/rulings.cjs",
+    "harness/tracks/meihua/lib/score100.cjs",
+    "harness/tracks/meihua/lib/v05.cjs",
+    "tracks/meihua/SKILL-web.md",
+    "tracks/meihua/SKILL.md",
+    "tracks/meihua/STANDARD.md",
+    "tracks/meihua/practice-boards.json",
+    "tracks/meihua/practice.md",
+    "tracks/meihua/thresholds-v0.5.json"
+  ],
+  "scripts": {
+    "test": "npm --prefix harness test"
+  }
+}
