@@ -27,6 +27,16 @@ Each model receives 60 separate questions with precomputed charts. The reference
 
 The process score measures agreement with the PBB rubric. It does not estimate predictive accuracy. [See the evaluation conditions and results](reports/v0.5.md).
 
+## Web sessions · 20 questions per paper
+
+Only modes that completed all 60 questions are listed here. We report these scores separately from the single-question runs above. [Test conditions](reports/v0.5.md#web)
+
+| Web mode | Score |
+| --- | ---: |
+| MiniMax M4 High | 78.1 |
+| DeepSeek · Thinking on | 70.1 |
+| DeepSeek · Thinking off | 52.9 |
+
 ## Run the offline demo
 
 From the repository root, use Node.js 18 or later. No API key or network access is required.
