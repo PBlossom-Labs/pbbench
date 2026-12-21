@@ -6,7 +6,7 @@
   "scripts": {
     "selftest:meihua": "node tracks/meihua/selftest.cjs",
     "meihua": "node tracks/meihua/eval.cjs",
-    "test:0.5": "node tracks/meihua/selftest-v05.cjs",
+    "test:0.5": "node tracks/meihua/selftest-v05.cjs && node tracks/meihua/selftest-papers.cjs",
     "test": "npm run selftest:meihua && npm run test:0.5"
   },
   "engines": {

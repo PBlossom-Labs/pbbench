@@ -71,14 +71,21 @@ function openaiProvider({ baseUrl, model, keyFile, keyEnv, allowPaid = false, ti
     name: 'openai', model, paid: true, maxTokens,
     async chat(messages, opts = {}) {
       const body = { model, messages, temperature: opts.temperature ?? 0, max_tokens: opts.maxTokens || maxTokens }
+      if (opts.reasoningEffort) {
+        body.reasoning_effort = opts.reasoningEffort
+        if (/^deepseek-/.test(model)) {
+          body.thinking = { type: 'enabled' }
+          delete body.temperature
+        }
+      }
       if (opts.jsonMode) body.response_format = { type: 'json_object' }
       const ctl = new AbortController()
-      const timer = setTimeout(() => ctl.abort(), timeoutMs)
-      let res
+      const timer = setTimeout(() => ctl.abort(), opts.timeoutMs || timeoutMs)
+      let res, txt
       try {
         res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(body), signal: ctl.signal })
+        txt = await res.text()
       } finally { clearTimeout(timer) }
-      const txt = await res.text()
       if (!res.ok) throw new Error(`接口返回 ${res.status}：${txt.slice(0, 300)}`)
       const j = JSON.parse(txt)
       return { text: j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content || '' : '', usage: j.usage || null, raw: { id: j.id, model: j.model, finish_reason: j.choices && j.choices[0] && j.choices[0].finish_reason } }

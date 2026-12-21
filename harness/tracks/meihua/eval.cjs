@@ -4,7 +4,7 @@
 // 文档：tracks/meihua/ 下的 STANDARD.md、SKILL.md、practice.md（PBB_TRACK_DIR 可改）；产物：<pbbench>/runs/（PBB_RUNS 可改）。
 //
 // 子命令：
-//   ask          出题并调被测模型，逐题存原始回答（断点续跑：已有结果的跳过）；两轮题自动问第二轮
+//   ask          v0.5 正式卷按 B、C、A 各 20 题独立请求（DeepSeek 默认 high），其余题集出题并调被测模型，逐题存原始回答（断点续跑：已有结果的跳过）；两轮题自动问第二轮
 //   judge        LLM 评委按题分批、逐条判评分点（STANDARD 第 7 节）；每个评委跑一次，用 --judge-name 区分
 //   grade        程序判分：读盘声明比对、方向、卡片等（report 会自动先跑）
 //   report       出报告：runs/<run>/report.md 和 report.json
@@ -51,6 +51,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
+const Papers = require('./lib/papers-v05.cjs')
 const pb = require('./lib/pb.cjs')
 const { loadExam, loadReplacements, leakScan, flagsOf } = require('./lib/devset.cjs')
 const { loadPilot, v3toV4Plan, v4toV5Plan, mapV3toV4 } = require('./lib/pilot.cjs')
@@ -241,6 +242,10 @@ function makeBudget(cfg, provider) {
 }
 
 // ---------- ask ----------
+function officialPapers(o) {
+  return !o.demo && (o.set || (hasExamSet() ? 'devset' : 'pilot')) === 'devset' && V05.verNum(examPaperVersion()) === 5
+}
+
 async function cmdAsk(o) {
   const dir = runDir(o)
   const system = o.system || o.model || 'mock'
@@ -248,6 +253,22 @@ async function cmdAsk(o) {
   const provider = makeProvider({ provider: o.provider || 'mock', mock: o.mock, model: o.model || system, baseUrl: o.baseUrl, keyFile: o.keyFile, keyEnv: o.keyEnv, allowPaid: !!o.allowPaid, maxTokens: cfg.maxTokens })
   const budget = makeBudget(cfg, provider)
   const qs = selectQuestions(o)
+  if (officialPapers(o)) {
+    if (cfg.repeats !== 1 || Object.keys(cfg.perQuestion).length || (o.format && o.format !== 'web-short')) throw Error('v0.5 正式卷统一用 web-short，每卷作答一次')
+    if (o.skillWeb) FILES.SKILL_WEB = path.resolve(String(o.skillWeb))
+    const skill = fs.readFileSync(FILES.SKILL_WEB, 'utf8')
+    if (/〔待补/.test(skill)) throw Error('请先补全 web-short 答题规则')
+    require('./lib/prompt.cjs').checkNotExample(skill, qs.map(q => ({ id: q.id, sol: pb.solve(q) })))
+    const sets = Papers.papers(qs, paperText)
+    const ds = /^deepseek-/.test(provider.model)
+    const options = { maxTokens: cfg.maxTokens ?? 131072, timeoutMs: 1500000,
+      ...(ds ? { reasoningEffort: 'high' } : { temperature: cfg.temperature }) }
+    if (ds && o.thinking === 'off') throw Error('DeepSeek 正式卷使用 high 思考模式')
+    await Papers.ask({ dir, system, provider, budget, sets, options, condition: condInfo(ds ? { ...o, thinking: 'on' } : o) })
+    logMeta(dir, { cmd: 'ask', set: 'exam', system, provider: provider.name, model: provider.model, ids: sets.flatMap(s => s.questions.map(q => q.id)), budget: budget.summary() })
+    console.log('v0.5 B、C、A 三卷共 60 题，已按题保存。')
+    return
+  }
   const jobs = []
   const format = o.format || 'full'
   if (!FORMATS[format]) throw new Error(`--format 只能是 ${Object.keys(FORMATS).join('、')}，收到 ${o.format}`)
@@ -2752,6 +2773,8 @@ function runVersionWarning(run) {
 function cmdMakePaste(o) {
   const dir = runDir(o)
   if (o.skillWeb) FILES.SKILL_WEB = path.resolve(String(o.skillWeb))
+  const official = officialPapers(o)
+  if (official) o = { ...o, format: 'web-short', perReply: 20, perPaper: 20, paperChat: 'new', paperVersion: 'v0.5' }
   const paperVersion = o.paperVersion ? String(o.paperVersion) : PBB_VERSION
   const vw = o.paperVersion ? null : runVersionWarning(o.run)
   if (vw) console.warn(vw)
@@ -2762,7 +2785,7 @@ function cmdMakePaste(o) {
   if (/〔待补/.test(fs.readFileSync(skillFile, 'utf8'))) throw new Error(`${path.basename(skillFile)} 里还有“〔待补”的占位，先补完示例再出卷`)
   const perReply = o.perReply ? Number(o.perReply) : FORMATS[format].perReply
   if (!(Number.isInteger(perReply) && perReply > 0)) throw new Error(`--per-reply 要是正整数，收到 ${o.perReply}`)
-  let qs = selectQuestions(Object.assign({ set: 'pilot' }, o))
+  let qs = selectQuestions(Object.assign({ set: official ? 'devset' : 'pilot' }, o))
   if (o.level) {
     const LV = require('./lib/prompt.cjs').LEVELS
     if (!LV.includes(o.level)) throw new Error(`--level 只能是 ${LV.join('、')}，收到 ${o.level}`)
@@ -2772,14 +2795,17 @@ function cmdMakePaste(o) {
   if (o.perPaper && !(Number.isInteger(per) && per > 0 && per % perReply === 0)) throw new Error(`--per-paper 要是 ${perReply}（每条回复题数）的整数倍，收到 ${o.perPaper}`)
   require('./lib/prompt.cjs').checkNotExample(fs.readFileSync(skillFile, 'utf8'), qs.map((q) => ({ id: q.id, sol: pb.solve(q) })))
   const out = path.join(dir, 'paste')
-  fs.mkdirSync(path.join(out, 'single'), { recursive: true }); fs.mkdirSync(path.join(out, 'answers'), { recursive: true })
-  const parts = per && qs.length > per ? Array.from({ length: Math.ceil(qs.length / per) }, (_, i) => qs.slice(i * per, (i + 1) * per)) : [qs]
-  const paperFiles = parts.length > 1 ? parts.map((_, i) => PAPER_FILE.replace(/\.md$/, `-${i + 1}.md`)) : [PAPER_FILE]
-  parts.forEach((pq, i) => fs.writeFileSync(path.join(out, paperFiles[i]), paperText(pq, parts.length > 1 ? { n: i + 1, of: parts.length } : null, { format, perReply, version: paperVersion })))
+  if (!official) fs.mkdirSync(path.join(out, 'single'), { recursive: true })
+  fs.mkdirSync(path.join(out, 'answers'), { recursive: true })
+  const sets = official && Papers.papers(qs, paperText)
+  if (sets) qs = sets.flatMap(s => s.questions)
+  const parts = sets ? sets.map(s => s.questions) : per && qs.length > per ? Array.from({ length: Math.ceil(qs.length / per) }, (_, i) => qs.slice(i * per, (i + 1) * per)) : [qs]
+  const paperFiles = sets ? sets.map(s => `PBB-${s.letter}.md`) : parts.length > 1 ? parts.map((_, i) => PAPER_FILE.replace(/\.md$/, `-${i + 1}.md`)) : [PAPER_FILE]
+  parts.forEach((pq, i) => fs.writeFileSync(path.join(out, paperFiles[i]), sets ? sets[i].text : paperText(pq, parts.length > 1 ? { n: i + 1, of: parts.length } : null, { format, perReply, version: paperVersion })))
   const newChat = String(o.paperChat || '') === 'new'
   if (qs.some((q) => q.turn2)) fs.writeFileSync(path.join(out, TURN2_FILE), turn2Text(qs))
   const files = []
-  for (const q of qs) {
+  if (!official) for (const q of qs) {
     const msgs = buildMessages(skillFile, q, pb.solve(q), q.level || '全盘')
     fs.writeFileSync(path.join(out, 'single', `${q.id}.md`), PASTE.pasteMessage(msgs)); files.push(`single/${q.id}.md`)
     if (q.turn2) { fs.writeFileSync(path.join(out, 'single', `${q.id}.turn2.md`), q.turn2 + '\n'); files.push(`single/${q.id}.turn2.md`) }
@@ -2791,8 +2817,8 @@ function cmdMakePaste(o) {
     newChat && parts.length > 1 ? `4. 把 ${parts.length} 段对话复制下来，按卷的顺序接在一起存成 \`answers/<代号>.md\`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 \`<代号>-r2.md\`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。` : '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
     '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
     `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`${process.env.PBB_DEVSET ? `（环境变量 PBB_DEVSET 要指向出卷时的考题文件 \`${path.basename(FILES.DEVSET)}\`）` : ''}。`, '',
-    '## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
-    '两种方式是不同的答题条件，不要放进同一个 run。', ''].join('\n'))
+    ...(official ? [] : ['## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
+    '两种方式是不同的答题条件，不要放进同一个 run。', ''])].join('\n'))
   writeJson(path.join(out, 'manifest.json'), { version: paperVersion, harnessVersion: PBB_VERSION, paperChat: newChat ? 'new' : 'same', skillPath: skillFile, ids: qs.map((q) => q.id), turn2: qs.filter((q) => q.turn2).map((q) => q.id), perReply, format, answerCondition: format === 'web-short' ? `${COND.paper}（web-short）` : COND.paper, skill: path.basename(skillFile), skillSha12: sha12(skillFile), paper: paperFiles.length > 1 ? paperFiles : PAPER_FILE, turn2File: qs.some((q) => q.turn2) ? TURN2_FILE : null, level: o.level || null, single: files, sep: PASTE.PASTE_SEP })
   logMeta(dir, { cmd: 'make-paste', ids: qs.map((q) => q.id) })
   console.log(`make-paste：${qs.length} 题 → ${out}`)
