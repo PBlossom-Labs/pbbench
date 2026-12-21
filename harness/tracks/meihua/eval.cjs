@@ -2716,11 +2716,12 @@ const ONOFF = (v, name) => { if (v === undefined || v === null || v === true) re
 function condInfo(o, extra = {}) { return Object.assign({ search: ONOFF(o.search, 'search'), thinking: ONOFF(o.thinking, 'thinking') }, extra) }
 // conditions.json 里的开关：on/off 照常认；写了别的说法（“默认”“medium”“自动（…）”）原样记下，报告里显示成“联网：…”
 const ONOFF_TEXT = (v, name) => { try { return ONOFF(v, name) } catch (e) { return `：${String(v).trim()}` } }
-function condInfoText(c, extra = {}) { return Object.assign({ search: ONOFF_TEXT(c.search, 'search'), thinking: ONOFF_TEXT(c.thinking, 'thinking') }, c.skill ? { skill: String(c.skill) } : {}, extra) }
+function condInfoText(c, extra = {}) { return Object.assign({ search: ONOFF_TEXT(c.search, 'search'), thinking: ONOFF_TEXT(c.thinking, 'thinking') }, c.skill ? { skill: String(c.skill) } : {}, c.effort ? { effort: String(c.effort).trim() } : {}, extra) }
 function condText(a) {
   const c = a.condition || {}
   const ch = /整卷文件|分题/.test(answerCondition(a)) ? `网页版${/分题/.test(answerCondition(a)) ? '分题' : '整卷'}` : answerCondition(a)
-  const parts = [ch, c.app ? `App ${c.app}` : null, c.skill ? `技能 ${c.skill}` : null, c.search ? `联网${c.search}` : '联网未记', c.thinking ? `深度思考${c.thinking}` : '深度思考未记', a.answeredOn || (a.time ? a.time.slice(0, 10) : null)]
+  const effort = a.answerRecord?.thinking_level || c.effort
+  const parts = [ch, c.app ? `App ${c.app}` : null, c.skill ? `技能 ${c.skill}` : null, c.search ? `联网${c.search}` : '联网未记', effort ? `思考程度：${effort}` : c.thinking ? `深度思考${c.thinking}` : '深度思考未记', a.answeredOn || (a.time ? a.time.slice(0, 10) : null)]
   return parts.filter(Boolean).join('，')
 }
 let SYS_COND = null, SYS_REPS = null
@@ -2815,7 +2816,7 @@ function cmdMakePaste(o) {
     `## 整卷（推荐）`, '', ...(parts.length > 1 ? [newChat ? `卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。**每份卷新开一个对话发**（${paperVersion} 起）：照下面 1–2 步答完第 1 份，再新开一个对话发第 2 份，依此类推；${parts.length} 段对话按第 1、2、3… 份的顺序复制下来，接在一起存进同一个 \`answers/<代号>.md\`。` : `卷子拆成 ${parts.length} 份（${paperFiles.map((f) => `\`${f}\``).join('、')}），每份 ${per} 题。${parts.length} 份都在同一个对话里依次发（v0.2.1 起，不每份新开对话）：照下面 1–2 步答完第 1 份，再在同一个对话里发下一份；整段对话复制下来存进 \`answers/A.md\`。`, ''] : []), `1. ${parts.length > 1 ? '新开一个对话，把 \`PBB-paper-1.md\`' : `新开一个对话，把 \`${PAPER_FILE}\``} 整个发给模型（粘贴全文最稳；上传文件的话，在输入框里再打一句“按文件开始答题”，有的 App 只收到文件不会自己开始）。`,
     (per || qs.length) <= perReply ? '2. 模型一条回复答完整份卷；回复被截断、没写【全部答完】时，发一句“继续”让它从断掉的那题接着答。' : `2. 模型每条回复答 ${perReply} 题后停下，发“继续”，直到它写【全部答完】。`, qs.some((q) => q.turn2) ? `3. 在同一个对话里发 \`${TURN2_FILE}\`，等它答完。` : '3. 这套题没有第二轮追问，这步跳过。',
     newChat && parts.length > 1 ? `4. 把 ${parts.length} 段对话复制下来，按卷的顺序接在一起存成 \`answers/<代号>.md\`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 \`<代号>-r2.md\`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。` : '4. 把整段对话复制下来，存成 `answers/A.md`（代号只用字母 A、B、C……，别写模型名；同一模型重答一遍存成 `A-r2.md`）。另找地方记下哪个代号是哪个模型，评完再用 reveal 填。',
-    '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on"}}`（联网、深度思考开关，on／off）；榜上“答题条件”一列就取这里，没写的记“未记”。',
+    '   每个代号的答题条件写进 `answers/conditions.json`，如 `{"A": {"app": "某 App", "search": "off", "thinking": "on", "effort": "中思考"}}`。effort 按界面原样填写，如 high、中思考。只有开关时只填 thinking，未知时留空。同一模型的不同档位用不同代号；榜上“答题条件”一列就取这里，没写的记“未记”。',
     `5. \`node harness/tracks/meihua/eval.cjs import-paste --run ${o.run}\`${process.env.PBB_DEVSET ? `（环境变量 PBB_DEVSET 要指向出卷时的考题文件 \`${path.basename(FILES.DEVSET)}\`）` : ''}。`, '',
     ...(official ? [] : ['## 分题（备选）', '', '一题开一个新对话：粘贴 `single/Sxx.md`；两轮题等它答完再粘贴 `single/Sxx.turn2.md`。回答存成 `answers/<代号>/Sxx-r1.md`（两轮题的第二轮存 `Sxx-r1.turn2.md`，或在同一文件里另起一行写“## 第二轮”）。', '',
     '两种方式是不同的答题条件，不要放进同一个 run。', ''])].join('\n'))

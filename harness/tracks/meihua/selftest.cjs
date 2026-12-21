@@ -1350,7 +1350,7 @@ async function main() {
         })
         E.cmdMakePaste({ run: RUNW, ids: q.id, set: 'pilot', format: 'web-short' })
         fs.writeFileSync(path.join(dW, 'paste', 'answers', 'A.md'), `【${q.id}】\n${ansText}\n【全部答完】\n`)
-        fs.writeFileSync(path.join(dW, 'paste', 'answers', 'conditions.json'), JSON.stringify({ A: { app: '某App', search: 'on', thinking: 'off' } }))
+        fs.writeFileSync(path.join(dW, 'paste', 'answers', 'conditions.json'), JSON.stringify({ A: { app: '某App', search: 'on', thinking: 'on', effort: '中思考' } }))
         E.cmdImportPaste({ run: RUNW, date: '2026-12-14' })
         const G = E.cmdGrade({ run: RUNW })
         check('web-short 同榜：API 一行、网页版一行，都过 A；报告有“答题条件”“作答次数”两行', () => {
@@ -1359,7 +1359,7 @@ async function main() {
           const md = fs.readFileSync(path.join(dW, 'report.md'), 'utf8')
           assert(/\| 答题条件 \|/.test(md), md.slice(0, 400))
           assert(/\| 作答次数 \| 每题 1 次 \| 每题 1 次 \|/.test(md), md.split('\n').find((l) => /作答次数/.test(l)))
-          assert(md.includes('API，联网关，深度思考开') && md.includes('网页版整卷，App 某App，联网开，深度思考关，2026-12-14'), md.split('\n').find((l) => /答题条件 \|/.test(l)))
+          assert(md.includes('API，联网关，深度思考开') && md.includes('网页版整卷，App 某App，联网开，思考程度：中思考，2026-12-14'), md.split('\n').find((l) => /答题条件 \|/.test(l)))
         })
         await E.cmdAsk({ run: RUNW, system: 'api-full', provider: 'mock', mock: path.join(FIX, 'mock-correct'), ids: q.id, set: 'pilot' }).catch(() => {})
         check('完整格式和 web-short 混在一个 run：报告拒绝', () => assert.throws(() => E.cmdReport({ run: RUNW }), /两种答题格式/))
