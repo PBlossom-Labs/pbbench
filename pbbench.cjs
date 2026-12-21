@@ -11,7 +11,7 @@ if (!args.length || ['-h', '--help', 'help'].includes(args[0])) {
   pbbench <command> [options]         ${commands.join(', ')}
   pbbench --version
 Reports: ./runs/<run>/report.md (override with PBB_RUNS)
-Guide: https://github.com/WJSGZZ/pbbench/blob/main/docs/practice.md`)
+Guide: https://github.com/PBlossom-Labs/pbbench/blob/main/docs/practice.md`)
 } else if (args[0] === '--version') {
   console.log(require('./package.json').version)
 } else if (args[0] === 'demo' && args.length === 1) {

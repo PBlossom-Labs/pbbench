@@ -5,9 +5,9 @@
   "license": "(MIT AND CC-BY-4.0)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/WJSGZZ/pbbench.git"
+    "url": "git+https://github.com/PBlossom-Labs/pbbench.git"
   },
-  "homepage": "https://github.com/WJSGZZ/pbbench#readme",
+  "homepage": "https://github.com/PBlossom-Labs/pbbench#readme",
   "engines": {
     "node": ">=18"
   },
