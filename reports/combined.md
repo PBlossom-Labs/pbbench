@@ -9,6 +9,7 @@
 | DeepSeek V4.1-Flash-1214 API | 高思考 | 76.1 | 79.4 | **77.8** |
 | GPT-6.1 Terra | 高思考 | 74.7 | 76.2 | **75.5** |
 | 豆包 2.2 Turbo¹ | 中思考 | 69.7 | 77.8 | **73.8** |
+| MiniMax M4 | 高思考 | 78.1 | 68.4 | **73.3** |
 | DeepSeek 网页版 | 深度思考 | 70.1 | 73.0 | **71.6** |
 | DeepSeek V4-Pro-0813 API | 高思考 | 70.9 | 70.3 | **70.6** |
 | DeepSeek 网页版 | 普通 | 52.9 | 44.0 | **48.5** |
@@ -21,6 +22,7 @@
 | DeepSeek V4.1-Flash-1214 API | High | 76.1 | 79.4 | **77.8** |
 | GPT-6.1 Terra | High | 74.7 | 76.2 | **75.5** |
 | Doubao 2.2 Turbo¹ | Medium | 69.7 | 77.8 | **73.8** |
+| MiniMax M4 | High | 78.1 | 68.4 | **73.3** |
 | DeepSeek Web | DeepThink | 70.1 | 73.0 | **71.6** |
 | DeepSeek V4-Pro-0813 API | High | 70.9 | 70.3 | **70.6** |
 | DeepSeek Web | Standard | 52.9 | 44.0 | **48.5** |
@@ -29,6 +31,10 @@
 ¹ 豆包 2.2 Turbo 的型号和中思考档位依据提交者提供的信息，未独立核验。网页模式按界面名称记录，实际后端版本未知。DeepSeek 网页普通模式的八字 A 卷缺少结束标记，20 道题的字段齐全，按原文评分。
 
 ¹ The submitter identified Doubao 2.2 Turbo and its Medium setting. We could not independently verify that session. Web modes refer to the visible controls, not a confirmed backend version. DeepSeek Standard omitted the end marker on Bazi paper A. All 20 responses were complete and scored as submitted.
+
+MiniMax Code 网页显示 M4 high。梅花沿用 2026-12-21 同档位完整成绩，八字于 2026-12-25 完成新版三卷。后端版本与联网状态未独立核实。
+
+MiniMax Code displayed M4 high. We reused the complete Meihua results from December 21, 2026, at the same setting. M4 completed all three revised Bazi papers on December 25. The backend version and web access settings were not independently verified.
 
 ## 试卷与计分 / Method
 
@@ -55,6 +61,7 @@ GPT-6.3 Astra and GPT-6.2 Sol judged anonymized answers independently at medium 
 | Doubao 2.2 Turbo¹ · Medium | 29.2 | 48.6 | 2 |
 | DeepSeek Web · DeepThink | 29.8 | 43.2 | 3 |
 | DeepSeek V4-Pro-0813 API · High | 30.0 | 40.3 | 6 |
+| MiniMax M4 · High | 29.3 | 39.1 | 7 |
 | DeepSeek Web · Standard | 10.0 | 34.0 | 5 |
 | Doubao · Fast | 7.1 | 21.3 | 1 |
 

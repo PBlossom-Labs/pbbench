@@ -15,6 +15,7 @@ Each model answered three 20-question papers per track. The overall score gives 
 | DeepSeek V4.1-Flash-1214 API | High | 76.1 | 79.4 | **77.8** |
 | GPT-6.1 Terra | High | 74.7 | 76.2 | **75.5** |
 | Doubao 2.2 Turbo¹ | Medium | 69.7 | 77.8 | **73.8** |
+| MiniMax M4 | High | 78.1 | 68.4 | **73.3** |
 | DeepSeek Web | DeepThink | 70.1 | 73.0 | **71.6** |
 | DeepSeek V4-Pro-0813 API | High | 70.9 | 70.3 | **70.6** |
 | DeepSeek Web | Standard | 52.9 | 44.0 | **48.5** |
